@@ -97,3 +97,111 @@ test('closing prompt cancels while session end dismisses it without cancellation
     assert.equal(calls.length, 1);
     assert.equal(env.windows[1].dead, true);
 });
+
+test('confirm enables immediately, notifies onStatus, rejects other windows, and blocks stale reopen', async () => {
+    const calls = [];
+    const pushed = [];
+    const windows = [];
+    const handlers = new Map();
+    class Window extends EventEmitter {
+        constructor() {
+            super();
+            this.dead = false;
+            this.webContents = { send: () => {} };
+            windows.push(this);
+        }
+        isDestroyed() { return this.dead; }
+        destroy() { this.dead = true; this.emit('closed'); }
+        setAlwaysOnTop() {}
+        show() {}
+        moveTop() {}
+        focus() {}
+        loadFile() {}
+    }
+    const prompt = createPrivacyPrompt({
+        BrowserWindow: Window,
+        ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+        post: async (endpoint, body) => {
+            calls.push([endpoint, body]);
+            return { success: true, status: { active: true, auto_pending: false } };
+        },
+        onStatus: (st) => pushed.push(st)
+    });
+    const st = {
+        auto_pending: true,
+        auto_request_id: 'session-confirm',
+        auto_deadline: new Date(Date.now() + 10000).toISOString()
+    };
+    prompt.sync(st);
+    assert.equal((await handlers.get('privacyAutoConfirm')({ sender: {} })).success, false);
+    const result = await handlers.get('privacyAutoConfirm')({ sender: windows[0].webContents });
+    assert.equal(result.success, true);
+    assert.deepEqual(calls, [['/api/privacy/auto', { request_id: 'session-confirm', action: 'confirm' }]]);
+    assert.deepEqual(pushed, [{ active: true, auto_pending: false }]);
+    assert.equal(windows[0].dead, true);
+    prompt.sync(st);
+    assert.equal(windows.length, 1);
+});
+
+test('confirm retains prompt on failure and prevents concurrent duplicate actions', async () => {
+    let release;
+    const calls = [];
+    const env = setup(async (endpoint, body) => {
+        calls.push(body);
+        await new Promise(resolve => { release = resolve; });
+        throw new Error('当前处于锁屏或安全桌面');
+    });
+    env.prompt.sync(env.status('session-fail'));
+    const first = env.invoke('privacyAutoConfirm');
+    const second = await env.invoke('privacyAutoCancel');
+    assert.equal(second.success, false);
+    assert.equal(second.error, '操作处理中，请稍候');
+    release();
+    const res = await first;
+    assert.equal(res.success, false);
+    assert.equal(res.error, '当前处于锁屏或安全桌面');
+    assert.equal(calls.length, 1);
+    assert.equal(env.windows[0].dead, false);
+    env.prompt.close();
+});
+
+test('tray menu includes immediate privacy enable without password gating and handles success/error', async () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const source = fs.readFileSync(require.resolve('./main.js'), 'utf8');
+    const fnSrc = source.slice(source.indexOf('async function enablePrivacyFromTray()'), source.indexOf('function createTray()'));
+    assert.match(source, /label:\s*'立即开启隐私屏'/);
+
+    const sent = [];
+    const synced = [];
+    const dialogs = [];
+    let shouldFail = false;
+    const context = vm.createContext({
+        mainWindow: {
+            isDestroyed: () => false,
+            isVisible: () => false,
+            webContents: { send: (ch, data) => sent.push([ch, data]) }
+        },
+        privacyPrompt: { sync: (st) => synced.push(st) },
+        fetchAPIPost: async (endpoint) => {
+            if (shouldFail) throw new Error('隐私屏触发方式为「关闭」，请先在设置里启用');
+            assert.equal(endpoint, '/api/privacy/enable');
+            return { success: true, status: { active: true, auto_pending: false } };
+        },
+        dialog: { showMessageBox: (...args) => dialogs.push(args) },
+        console: { error: () => {} }
+    });
+    vm.runInContext(fnSrc, context);
+
+    await context.enablePrivacyFromTray();
+    assert.deepEqual(sent, [['privacyUpdate', { active: true, auto_pending: false }]]);
+    assert.deepEqual(synced, [{ active: true, auto_pending: false }]);
+    assert.equal(dialogs.length, 0);
+
+    shouldFail = true;
+    await context.enablePrivacyFromTray();
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].length, 1);
+    assert.equal(dialogs[0][0].title, '无法开启隐私屏');
+    assert.match(dialogs[0][0].message, /隐私屏触发方式为「关闭」/);
+});

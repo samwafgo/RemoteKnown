@@ -267,6 +267,41 @@ func TestPrivacyAutoShownAndCancelWithoutPassword(t *testing.T) {
 	}
 }
 
+func TestPrivacyAutoConfirmWithoutPassword(t *testing.T) {
+	srv, _ := newPrivacyServer(t, true)
+	o := privacyscreen.DefaultOptions()
+	o.Trigger = privacyscreen.TriggerAuto
+	o.AutoCountdown = true
+	if err := srv.privacy.SaveOptions(o); err != nil {
+		t.Fatal(err)
+	}
+	srv.privacy.OnRemoteStart()
+	st := srv.privacy.Status()
+	if !st.AutoPending || st.AutoRequestID == "" {
+		t.Fatalf("缺少待处理请求: %+v", st)
+	}
+	request := func(id, action string) (int, map[string]interface{}) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"request_id": id, "action": action})
+		return doJSON(t, srv.handlePrivacyAuto, http.MethodPost, string(body), nil)
+	}
+	if code, _ := request("old", "confirm"); code != http.StatusConflict {
+		t.Fatalf("旧请求状态码 = %d", code)
+	}
+	code, body := request(st.AutoRequestID, "confirm")
+	// 测试环境可能是 Windows（200 或桌面锁定 500）或非 Windows（不支持 500），
+	// 但绝不应报 400/401/409，且待处理倒计时必须已清除。
+	if code != http.StatusOK && code != http.StatusInternalServerError {
+		t.Fatalf("confirm 状态码异常: %d %v", code, body)
+	}
+	if srv.privacy.Status().AutoPending {
+		t.Fatal("confirm 后倒计时未清除")
+	}
+	if code, _ := request(st.AutoRequestID, "confirm"); code != http.StatusConflict {
+		t.Fatalf("重复 confirm 状态码 = %d", code)
+	}
+}
+
 func TestPrivacyAutoValidation(t *testing.T) {
 	srv, _ := newPrivacyServer(t, false)
 	if code, _ := doJSON(t, srv.handlePrivacyAuto, http.MethodGet, "", nil); code != http.StatusMethodNotAllowed {

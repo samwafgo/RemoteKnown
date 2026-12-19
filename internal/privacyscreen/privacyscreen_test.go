@@ -327,6 +327,44 @@ func TestAutoCancelAppliesOnlyToCurrentSession(t *testing.T) {
 	}
 }
 
+func TestAutoConfirmStartsImmediatelyAndClearsPending(t *testing.T) {
+	m, eng := newAutoTestManager(t)
+	a := m.alert.(*fakeAlerter)
+	st := m.Status()
+	deadline, _ := time.Parse(time.RFC3339Nano, st.AutoDeadline)
+
+	if err := m.AutoAction("old-request", "confirm"); !errors.Is(err, ErrAutoRequestExpired) {
+		t.Fatalf("旧 ID 应失效: %v", err)
+	}
+	if !m.Status().AutoPending {
+		t.Fatal("旧 ID 误清了当前请求")
+	}
+
+	err := m.AutoAction(st.AutoRequestID, "confirm")
+	assertNoAutoPending(t, m)
+	// 仅使用 fake engine；不支持平台或锁屏时应保留真实自检失败信息。
+	if err == nil {
+		if eng.starts != 1 {
+			t.Fatalf("立即开启成功但引擎启动次数 = %d", eng.starts)
+		}
+	} else if m.Status().LastError == "" {
+		t.Fatalf("立即开启返回错误但未记录 last_error: %v", err)
+	}
+
+	if err := m.AutoAction(st.AutoRequestID, "confirm"); !errors.Is(err, ErrAutoRequestExpired) {
+		t.Fatalf("重复 confirm 应失效: %v", err)
+	}
+	m.finishAuto(st.AutoRequestID, deadline)
+	if eng.starts > 1 {
+		t.Fatal("立即开启后旧计时器重复开启")
+	}
+	for _, title := range a.snapshot() {
+		if title == "本次隐私屏自动开启已取消" {
+			t.Fatalf("立即开启不应发送用户取消通知: %v", title)
+		}
+	}
+}
+
 func TestAutoExpiredActionCannotCancelAndTimerCompletes(t *testing.T) {
 	m, eng := newAutoTestManager(t)
 	st := m.Status()
@@ -335,7 +373,7 @@ func TestAutoExpiredActionCannotCancelAndTimerCompletes(t *testing.T) {
 	m.autoTimer.Stop()
 	m.autoDeadline = expired
 	m.mu.Unlock()
-	for _, action := range []string{"shown", "cancel"} {
+	for _, action := range []string{"shown", "confirm", "cancel"} {
 		if err := m.AutoAction(st.AutoRequestID, action); !errors.Is(err, ErrAutoRequestExpired) {
 			t.Fatalf("过期 %s 应失败: %v", action, err)
 		}

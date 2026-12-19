@@ -96,7 +96,7 @@ func (s *Server) handlePrivacyEnable(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handlePrivacyAuto 确认提示窗口已显示，或仅取消本次自动遮罩。
+// handlePrivacyAuto 确认提示窗口已显示，立即开启，或仅取消本次自动遮罩。
 func (s *Server) handlePrivacyAuto(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -112,12 +112,12 @@ func (s *Server) handlePrivacyAuto(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if req.RequestID == "" || (req.Action != "shown" && req.Action != "cancel") {
-		writeSecErr(w, http.StatusBadRequest, "请提供 request_id 和有效的 action（shown/cancel）")
+	if req.RequestID == "" || (req.Action != "shown" && req.Action != "confirm" && req.Action != "cancel") {
+		writeSecErr(w, http.StatusBadRequest, "请提供 request_id 和有效的 action（shown/confirm/cancel）")
 		return
 	}
 	if err := s.privacy.AutoAction(req.RequestID, req.Action); err != nil {
-		code := http.StatusBadRequest
+		code := http.StatusInternalServerError
 		if errors.Is(err, privacyscreen.ErrAutoRequestExpired) {
 			code = http.StatusConflict
 		}

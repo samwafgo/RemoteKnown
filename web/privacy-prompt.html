@@ -8,13 +8,18 @@
     <style>
         * { box-sizing: border-box; }
         body { margin: 0; background: #fbfbfc; color: #243447; font: 14px 'Microsoft YaHei', sans-serif; }
-        main { padding: 28px 30px; }
+        main { padding: 26px 30px; }
         h1 { margin: 0 0 14px; font-size: 20px; }
         p { margin: 10px 0; line-height: 1.7; color: #536477; }
         .countdown { font-size: 16px; color: #243447; }
         #seconds { font-size: 26px; font-weight: bold; color: #2563eb; font-variant-numeric: tabular-nums; }
-        button { width: 100%; margin-top: 12px; padding: 12px; border: 0; border-radius: 6px; background: #2563eb; color: white; font: inherit; cursor: pointer; }
-        button:focus-visible { outline: 3px solid #93c5fd; outline-offset: 3px; }
+        .actions { display: flex; gap: 12px; margin-top: 14px; }
+        button { flex: 1; padding: 12px; border: 1px solid transparent; border-radius: 6px; font: inherit; cursor: pointer; }
+        button.primary { background: #2563eb; border-color: #2563eb; color: white; }
+        button.primary:hover:not(:disabled) { background: #1d4ed8; }
+        button.secondary { background: #fff; border-color: #d0d7de; color: #243447; }
+        button.secondary:hover:not(:disabled) { background: #eef1f5; }
+        button:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
         button:disabled { opacity: .6; cursor: wait; }
         #error { min-height: 20px; margin-top: 8px; color: #b42318; font-size: 12px; }
     </style>
@@ -22,39 +27,54 @@
 <body>
     <main>
         <h1>即将开启本机隐私屏</h1>
-        <p>你已开启倒计时提醒。如果是你正在控制其他电脑，可以取消本次遮屏。检测和会话通知照常，取消操作也会发送到已启用的通知渠道。</p>
+        <p>你已开启倒计时提醒。如果是你正在控制其他电脑，可以取消本次遮屏，也可以立即开启隐私屏。检测和会话通知照常，取消操作也会发送到已启用的通知渠道。</p>
         <p class="countdown"><span id="seconds">10</span> 秒后自动开启隐私屏</p>
-        <button id="cancel" type="button" autofocus>本次不开启</button>
+        <div class="actions">
+            <button id="cancel" class="secondary" type="button" autofocus>本次不开启</button>
+            <button id="confirm" class="primary" type="button">立即开启隐私屏</button>
+        </div>
         <div id="error" role="alert"></div>
     </main>
     <script>
         let state = null;
-        const button = document.getElementById('cancel');
+        let busy = false;
+        const cancelBtn = document.getElementById('cancel');
+        const confirmBtn = document.getElementById('confirm');
+        const errorEl = document.getElementById('error');
+        function setBusy(value) {
+            busy = value;
+            cancelBtn.disabled = value;
+            confirmBtn.disabled = value;
+        }
         function render() {
             if (!state) return;
             const seconds = Math.max(0, Math.ceil((Date.parse(state.deadline) - Date.now()) / 1000));
             document.getElementById('seconds').textContent = seconds;
         }
         function update(value) { state = value; render(); }
-        async function cancel() {
-            if (button.disabled) return;
-            button.disabled = true;
+        async function runAction(action) {
+            if (busy) return;
+            setBusy(true);
+            errorEl.textContent = '';
             try {
-                const result = await window.remoteAudit.privacyAutoCancel();
-                if (!result.success) document.getElementById('error').textContent = result.error;
+                const result = await action();
+                if (!result.success) errorEl.textContent = result.error;
             } catch (e) {
-                document.getElementById('error').textContent = e.message;
+                errorEl.textContent = e.message;
             } finally {
-                button.disabled = false;
+                setBusy(false);
             }
         }
-        button.addEventListener('click', cancel);
+        const cancel = () => runAction(() => window.remoteAudit.privacyAutoCancel());
+        const confirm = () => runAction(() => window.remoteAudit.privacyAutoConfirm());
+        cancelBtn.addEventListener('click', cancel);
+        confirmBtn.addEventListener('click', confirm);
         document.addEventListener('keydown', event => {
             if (event.key === 'Escape') { event.preventDefault(); cancel(); }
         });
         window.remoteAudit.onPrivacyAutoUpdate(update);
         window.remoteAudit.onPrivacyAutoError(error => {
-            document.getElementById('error').textContent = error;
+            errorEl.textContent = error;
         });
         window.remoteAudit.privacyAutoGetState().then(update);
         setInterval(render, 100);

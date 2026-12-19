@@ -605,6 +605,13 @@ func (m *Manager) AutoAction(requestID, action string) error {
 			m.autoDeadline = time.Now().Add(autoPromptDelay)
 			m.scheduleAutoLocked()
 		}
+	case "confirm":
+		m.cancelAutoLocked()
+		o := m.Options()
+		if !m.remoteActive || o.Trigger != TriggerAuto || !o.AutoCountdown {
+			return ErrAutoRequestExpired
+		}
+		return m.enableLocked("用户在倒计时提示中立即开启")
 	case "cancel":
 		m.cancelAutoLocked()
 		log.Printf("[隐私屏] 用户取消本次自动开启")
@@ -614,7 +621,7 @@ func (m *Manager) AutoAction(requestID, action string) error {
 			"远程检测、会话记录和远程会话通知继续正常运行。",
 		}, false)
 	default:
-		return errors.New("自动隐私屏操作必须为 shown 或 cancel")
+		return errors.New("自动隐私屏操作必须为 shown、confirm 或 cancel")
 	}
 	return nil
 }

@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('remoteAudit', {
     privacySaveConfig: (config) => ipcRenderer.invoke('privacySaveConfig', config),
     privacyEnable: () => ipcRenderer.invoke('privacyEnable'),
     privacyAutoGetState: () => ipcRenderer.invoke('privacyAutoGetState'),
+    privacyAutoConfirm: () => ipcRenderer.invoke('privacyAutoConfirm'),
     privacyAutoCancel: () => ipcRenderer.invoke('privacyAutoCancel'),
     onPrivacyAutoUpdate: (callback) => {
         ipcRenderer.on('privacyAutoUpdate', (event, data) => callback(data));

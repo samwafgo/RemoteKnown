@@ -165,7 +165,16 @@ if (!gotTheLock) {
         createTray();
         startBackend();
         setupIPC();
-        privacyPrompt = createPrivacyPrompt({ BrowserWindow, ipcMain, post: fetchAPIPost });
+        privacyPrompt = createPrivacyPrompt({
+            BrowserWindow,
+            ipcMain,
+            post: fetchAPIPost,
+            onStatus: (status) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('privacyUpdate', status);
+                }
+            }
+        });
 
         // 先问一次安全状态，决定启动时要不要显示主窗口。
         // 兜底：4 秒内后端还没答复就照常显示，免得界面永远出不来。
@@ -753,6 +762,33 @@ function createWindow() {
     });
 }
 
+// enablePrivacyFromTray 从托盘一键开启隐私屏。
+// 开启遮罩属于防护动作，不设密码闸门，避免紧急遮屏时反被密码框拖住；
+// 如果触发方式仍是「关闭」或系统不支持，弹窗把后端原因清楚地告诉用户。
+async function enablePrivacyFromTray() {
+    try {
+        const result = await fetchAPIPost('/api/privacy/enable', {});
+        if (result && result.status) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('privacyUpdate', result.status);
+            }
+            if (privacyPrompt) privacyPrompt.sync(result.status);
+        }
+    } catch (error) {
+        console.error('托盘开启隐私屏失败:', error);
+        const opts = {
+            type: 'warning',
+            title: '无法开启隐私屏',
+            message: (error && error.message) || '开启隐私屏失败'
+        };
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+            dialog.showMessageBox(mainWindow, opts);
+        } else {
+            dialog.showMessageBox(opts);
+        }
+    }
+}
+
 function createTray() {
     const assetsDir = path.join(__dirname, 'assets');
     const iconPath = path.join(assetsDir, 'tray-icon.png');
@@ -813,6 +849,11 @@ function createTray() {
                         });
                     }
                 }
+            }
+        },
+        {
+            label: '立即开启隐私屏', click: async () => {
+                await enablePrivacyFromTray();
             }
         },
         { type: 'separator' },
@@ -1096,7 +1137,11 @@ function setupIPC() {
     });
 
     ipcMain.handle('privacyEnable', async () => {
-        return await privacyCall(() => fetchAPIPost('/api/privacy/enable', {}));
+        return await privacyCall(async () => {
+            const result = await fetchAPIPost('/api/privacy/enable', {});
+            if (result && result.status && privacyPrompt) privacyPrompt.sync(result.status);
+            return result;
+        });
     });
 
     ipcMain.handle('privacyDisable', async (event, password) => {

@@ -1,10 +1,11 @@
 const path = require('path');
 
-// 倒计时由守护进程负责；窗口只负责提示和取消当前这一次自动开启。
-function createPrivacyPrompt({ BrowserWindow, ipcMain, post }) {
+// 倒计时由守护进程负责；窗口负责提示，并支持立即开启或取消当前这一次自动开启。
+function createPrivacyPrompt({ BrowserWindow, ipcMain, post, onStatus }) {
     let promptWindow = null;
     let current = null;
     let dismissedRequestID = null;
+    let pendingAction = false;
 
     function close() {
         current = null;
@@ -19,22 +20,34 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post }) {
         }
     }
 
-    async function cancel() {
+    async function performAction(action) {
         const request = current;
         if (!request) return { success: false, error: '本次倒计时已结束' };
+        if (pendingAction) return { success: false, error: '操作处理中，请稍候' };
+        pendingAction = true;
         try {
-            await post('/api/privacy/auto', { request_id: request.request_id, action: 'cancel' });
+            const result = await post('/api/privacy/auto', { request_id: request.request_id, action });
             dismissedRequestID = request.request_id;
             if (current === request) close();
+            if (onStatus && result && result.status) onStatus(result.status);
             return { success: true };
         } catch (e) {
             return { success: false, error: e.message };
+        } finally {
+            pendingAction = false;
         }
     }
+
+    const cancel = () => performAction('cancel');
+    const confirm = () => performAction('confirm');
 
     const isPrompt = event => promptWindow && !promptWindow.isDestroyed() &&
         event.sender === promptWindow.webContents;
     ipcMain.handle('privacyAutoGetState', event => isPrompt(event) ? current : null);
+    ipcMain.handle('privacyAutoConfirm', event => {
+        if (!isPrompt(event)) return { success: false, error: '请求来源无效' };
+        return confirm();
+    });
     ipcMain.handle('privacyAutoCancel', event => {
         if (!isPrompt(event)) return { success: false, error: '请求来源无效' };
         return cancel();
@@ -62,7 +75,7 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post }) {
         current = request;
         const win = new BrowserWindow({
             width: 440,
-            height: 350,
+            height: 360,
             frame: false,
             resizable: false,
             minimizable: false,

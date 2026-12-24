@@ -47,6 +47,8 @@ const (
 	keyMaxMinutes    = "privacy_max_minutes"
 	keyDropOnEnd     = "privacy_drop_on_end"
 	keyLockOnEnd     = "privacy_lock_on_end"
+	keyStatusBadge   = "privacy_status_badge"
+	keyStatusBadgePos = "privacy_status_badge_pos"
 )
 
 // Options 隐私屏的全部可配置项。
@@ -68,8 +70,10 @@ type Options struct {
 	FgColor     string `json:"fg_color"`     // #RRGGBB
 
 	// 行为
-	HideCursor bool `json:"hide_cursor"` // 光标不受窗口合成管辖，不藏会暴露远端操作轨迹
-	BlockInput bool `json:"block_input"` // 屏蔽本地键鼠，防止旁人打断远端操作
+	HideCursor     bool   `json:"hide_cursor"`      // 光标不受窗口合成管辖，不藏会暴露远端操作轨迹
+	BlockInput     bool   `json:"block_input"`      // 屏蔽本地键鼠，防止旁人打断远端操作
+	StatusBadge    bool   `json:"status_badge"`     // 在屏幕角落显示隐私屏状态角标（远端可见、鼠标穿透）
+	StatusBadgePos string `json:"status_badge_pos"` // top-left / top-center / top-right / bottom-left / bottom-center / bottom-right
 
 	// 退出
 	RequirePassword bool   `json:"require_password"` // 撤除需要密码（复用「安全」页那套）
@@ -95,6 +99,8 @@ func DefaultOptions() Options {
 		FgColor:         "#FFFFFF",
 		HideCursor:      true,
 		BlockInput:      false,
+		StatusBadge:     true,
+		StatusBadgePos:  "bottom-right",
 		RequirePassword: true,
 		Hotkey:          "Ctrl+Alt+P",
 		MaxMinutes:      30,
@@ -105,19 +111,21 @@ func DefaultOptions() Options {
 
 // Status 给前端看的运行状态
 type Status struct {
-	Supported     bool   `json:"supported"`      // 系统是否支持 WDA_EXCLUDEFROMCAPTURE
-	Build         uint32 `json:"build"`          // Windows build 号
-	MinBuild      uint32 `json:"min_build"`      // 需要的最低 build
-	Reason        string `json:"reason"`         // 不支持时的原因
-	Active        bool   `json:"active"`         // 遮罩是否正生效
-	Trigger       string `json:"trigger"`        //
-	DesktopLocked bool   `json:"desktop_locked"` // 当前是否处于锁屏/安全桌面
-	StartedAt     string `json:"started_at"`     //
-	UnlockPending bool   `json:"unlock_pending"` // 用户按了热键，等待前端弹解锁框
-	LastError     string `json:"last_error"`     // 最近一次失败原因
-	AutoPending   bool   `json:"auto_pending"`   // 自动开启前等待用户取消
-	AutoRequestID string `json:"auto_request_id"`
-	AutoDeadline  string `json:"auto_deadline"` // RFC3339Nano
+	Supported      bool   `json:"supported"`        // 系统是否支持 WDA_EXCLUDEFROMCAPTURE
+	Build          uint32 `json:"build"`            // Windows build 号
+	MinBuild       uint32 `json:"min_build"`        // 需要的最低 build
+	Reason         string `json:"reason"`           // 不支持时的原因
+	Active         bool   `json:"active"`           // 遮罩是否正生效
+	Trigger        string `json:"trigger"`          //
+	DesktopLocked  bool   `json:"desktop_locked"`   // 当前是否处于锁屏/安全桌面
+	StartedAt      string `json:"started_at"`       //
+	UnlockPending  bool   `json:"unlock_pending"`   // 用户按了热键，等待前端弹解锁框
+	LastError      string `json:"last_error"`       // 最近一次失败原因
+	AutoPending    bool   `json:"auto_pending"`     // 自动开启前等待用户取消
+	AutoRequestID  string `json:"auto_request_id"`
+	AutoDeadline   string `json:"auto_deadline"`    // RFC3339Nano
+	StatusBadge    bool   `json:"status_badge"`     // 是否显示角落状态角标
+	StatusBadgePos string `json:"status_badge_pos"` // 角落状态角标位置
 
 	// Uncovered 遮罩盖不住的窗口类名。典型是任务管理器这类 UIAccess 提权窗口，
 	// 普通权限进程抢不到它上面去。这些窗口在遮罩期间仍然可见，属于没遮住，
@@ -223,6 +231,8 @@ func (m *Manager) Options() Options {
 		FgColor:         m.getStr(keyFgColor, d.FgColor),
 		HideCursor:      m.getBool(keyHideCursor, d.HideCursor),
 		BlockInput:      m.getBool(keyBlockInput, d.BlockInput),
+		StatusBadge:     m.getBool(keyStatusBadge, d.StatusBadge),
+		StatusBadgePos:  m.getStr(keyStatusBadgePos, d.StatusBadgePos),
 		RequirePassword: m.getBool(keyRequirePw, d.RequirePassword),
 		Hotkey:          m.getStr(keyHotkey, d.Hotkey),
 		MaxMinutes:      m.getInt(keyMaxMinutes, d.MaxMinutes),
@@ -259,6 +269,8 @@ func (m *Manager) SaveOptions(o Options) error {
 		{keyFgColor, o.FgColor},
 		{keyHideCursor, boolStr(o.HideCursor)},
 		{keyBlockInput, boolStr(o.BlockInput)},
+		{keyStatusBadge, boolStr(o.StatusBadge)},
+		{keyStatusBadgePos, o.StatusBadgePos},
 		{keyRequirePw, boolStr(o.RequirePassword)},
 		{keyHotkey, o.Hotkey},
 		{keyMaxMinutes, strconv.Itoa(o.MaxMinutes)},
@@ -295,6 +307,12 @@ func sanitize(o Options) Options {
 		o.Fit = strings.ToLower(o.Fit)
 	default:
 		o.Fit = "cover"
+	}
+	switch strings.ToLower(strings.TrimSpace(o.StatusBadgePos)) {
+	case "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right":
+		o.StatusBadgePos = strings.ToLower(strings.TrimSpace(o.StatusBadgePos))
+	default:
+		o.StatusBadgePos = DefaultOptions().StatusBadgePos
 	}
 	if _, err := parseHexColor(o.BgColor); err != nil {
 		o.BgColor = "#0A2A43"
@@ -401,16 +419,19 @@ func (m *Manager) Status() Status {
 
 	ok, build := platformSupported()
 	active := m.eng.active()
+	o := m.Options()
 	st := Status{
-		Supported:     ok,
-		Build:         build,
-		MinBuild:      minBuild,
-		Active:        active,
-		Trigger:       m.Options().Trigger,
-		DesktopLocked: desktopLocked(),
-		UnlockPending: active && m.eng.unlockPending(),
-		Uncovered:     m.eng.uncoveredWindows(),
-		LastError:     m.lastErr,
+		Supported:      ok,
+		Build:          build,
+		MinBuild:       minBuild,
+		Active:         active,
+		Trigger:        o.Trigger,
+		DesktopLocked:  desktopLocked(),
+		UnlockPending:  active && m.eng.unlockPending(),
+		Uncovered:      m.eng.uncoveredWindows(),
+		LastError:      m.lastErr,
+		StatusBadge:    o.StatusBadge,
+		StatusBadgePos: o.StatusBadgePos,
 	}
 	if !ok {
 		st.Reason = fmt.Sprintf(

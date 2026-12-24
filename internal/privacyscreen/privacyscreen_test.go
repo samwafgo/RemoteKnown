@@ -505,3 +505,37 @@ func TestUnlockPendingClearedWhenPrivacyStops(t *testing.T) {
 		t.Fatal("handleEngineFailure 后 unlock_pending 未清空")
 	}
 }
+
+func TestStatusBadgeDefaultsPersistAndSanitize(t *testing.T) {
+	m, _ := newTestManager(t)
+	def := DefaultOptions()
+	if !def.StatusBadge || def.StatusBadgePos != "bottom-right" {
+		t.Fatalf("默认角标配置不符合预期: %+v", def)
+	}
+	if st := m.Status(); !st.StatusBadge || st.StatusBadgePos != "bottom-right" {
+		t.Fatalf("默认 Status 角标字段不符合预期: %+v", st)
+	}
+
+	o := m.Options()
+	o.StatusBadge = false
+	o.StatusBadgePos = "TOP-LEFT"
+	if err := m.SaveOptions(o); err != nil {
+		t.Fatal(err)
+	}
+	got := m.Options()
+	if got.StatusBadge || got.StatusBadgePos != "top-left" {
+		t.Fatalf("角标配置保存/规范化失败: %+v", got)
+	}
+	if st := m.Status(); st.StatusBadge || st.StatusBadgePos != "top-left" {
+		t.Fatalf("Status 未同步角标配置: %+v", st)
+	}
+
+	o.StatusBadge = true
+	o.StatusBadgePos = "invalid-corner"
+	if err := m.SaveOptions(o); err != nil {
+		t.Fatal(err)
+	}
+	if pos := m.Options().StatusBadgePos; pos != "bottom-right" {
+		t.Fatalf("非法角标位置应回退 bottom-right，实际 %q", pos)
+	}
+}

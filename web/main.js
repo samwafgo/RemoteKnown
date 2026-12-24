@@ -1,10 +1,12 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification, dialog, screen } = require('electron');
 const { spawn, spawnSync } = require('child_process');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
 const { createPrivacyPrompt } = require('./privacy-prompt');
+const { createPrivacyBadge } = require('./privacy-badge');
 let privacyPrompt = null;
+let privacyBadge = null;
 
 // ---- 自定义确认框 ----
 // 系统原生 MessageBox 会把「取消 / 确认」渲染成蓝色下划线文字，
@@ -177,6 +179,7 @@ if (!gotTheLock) {
                 syncPrivacyStatus(status);
             }
         });
+        privacyBadge = createPrivacyBadge({ BrowserWindow, ipcMain, screen });
 
         // 先问一次安全状态，决定启动时要不要显示主窗口。
         // 兜底：4 秒内后端还没答复就照常显示，免得界面永远出不来。
@@ -269,6 +272,9 @@ if (!gotTheLock) {
 
                         mainWindow.webContents.send('statusUpdate', status);
                         updateTray(status);
+                        if (privacyBadge && lastPrivacyStatus) {
+                            privacyBadge.sync(lastPrivacyStatus, status);
+                        }
                     }
 
                     // 隐私屏：同一轮里顺带拿一次状态。
@@ -295,6 +301,7 @@ if (!gotTheLock) {
     });
 
     app.on('will-quit', (event) => {
+        if (privacyBadge) privacyBadge.destroy();
         // 退出流程只跑一次。
         // 注意这里必须用独立的 exitHandled，不能用 isQuitting：
         // 托盘"退出"要先把 isQuitting 置真，窗口才关得掉（见 mainWindow 的 close 处理），
@@ -790,6 +797,9 @@ function syncPrivacyStatus(pv) {
         mainWindow.webContents.send('privacyUpdate', pv);
     }
     if (privacyPrompt) privacyPrompt.sync(pv);
+    if (typeof privacyBadge !== 'undefined' && privacyBadge) {
+        privacyBadge.sync(pv, typeof lastRemoteStatusData !== 'undefined' ? lastRemoteStatusData : null);
+    }
     if (!pv.active && unlockWindow && !unlockWindow.isDestroyed() &&
         unlockPending && unlockPending.protectFromCapture) {
         finishUnlock(false, null);
@@ -1250,8 +1260,12 @@ function setupIPC() {
     };
 
     ipcMain.handle('privacySaveConfig', async (event, config) => {
-        return await privacyCall(() => fetchAPIPost('/api/privacy/config', config,
-            lastUnlockToken ? { 'X-Unlock-Token': lastUnlockToken } : {}));
+        return await privacyCall(async () => {
+            const result = await fetchAPIPost('/api/privacy/config', config,
+                lastUnlockToken ? { 'X-Unlock-Token': lastUnlockToken } : {});
+            if (result && result.status) syncPrivacyStatus(result.status);
+            return result;
+        });
     });
 
     ipcMain.handle('privacyEnable', async () => {

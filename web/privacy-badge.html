@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+    <title>隐私屏状态</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: transparent;
+            user-select: none;
+            pointer-events: none;
+            font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+        }
+        #stage {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            padding: 4px;
+            align-items: flex-end;
+            justify-content: flex-end;
+        }
+        #stage.pos-top-left      { align-items: flex-start; justify-content: flex-start; }
+        #stage.pos-top-center    { align-items: flex-start; justify-content: center; }
+        #stage.pos-top-right     { align-items: flex-start; justify-content: flex-end; }
+        #stage.pos-bottom-left   { align-items: flex-end;   justify-content: flex-start; }
+        #stage.pos-bottom-center { align-items: flex-end;   justify-content: center; }
+        #stage.pos-bottom-right  { align-items: flex-end;   justify-content: flex-end; }
+
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            max-width: 312px;
+            padding: 7px 13px 7px 9px;
+            border-radius: 12px;
+            border: 1.5px solid transparent;
+            filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.34));
+            transition: background 180ms ease, border-color 180ms ease;
+        }
+
+        /* 正常生效：深翠绿磨砂底 + 亮翡翠边框 */
+        .pill.tone-ok {
+            background: rgba(6, 36, 28, 0.90);
+            border-color: rgba(52, 211, 153, 0.65);
+        }
+        .pill.tone-ok .iconWrap {
+            background: rgba(16, 185, 129, 0.22);
+            color: #34d399;
+        }
+        .pill.tone-ok .dot {
+            background: #10b981;
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.85);
+            animation: pulse 2.4s ease-in-out infinite;
+        }
+        .pill.tone-ok .title  { color: #ecfdf5; }
+        .pill.tone-ok .detail { color: #6ee7b7; }
+
+        /* 警告/暂停/倒计时：深琥珀底 + 金黄边框 */
+        .pill.tone-warn {
+            background: rgba(46, 27, 6, 0.92);
+            border-color: rgba(251, 191, 36, 0.72);
+        }
+        .pill.tone-warn .iconWrap {
+            background: rgba(245, 158, 11, 0.24);
+            color: #fbbf24;
+        }
+        .pill.tone-warn .dot {
+            background: #f59e0b;
+            box-shadow: 0 0 8px rgba(245, 158, 11, 0.85);
+        }
+        .pill.tone-warn .title  { color: #fef3c7; }
+        .pill.tone-warn .detail { color: #fcd34d; }
+
+        /* 异常/失败：深绯红底 + 亮红边框 */
+        .pill.tone-error {
+            background: rgba(62, 11, 18, 0.94);
+            border-color: rgba(248, 113, 113, 0.78);
+        }
+        .pill.tone-error .iconWrap {
+            background: rgba(239, 68, 68, 0.26);
+            color: #f87171;
+        }
+        .pill.tone-error .dot {
+            background: #ef4444;
+            box-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+            animation: pulse 1.3s ease-in-out infinite;
+        }
+        .pill.tone-error .title  { color: #fef2f2; }
+        .pill.tone-error .detail { color: #fca5a5; }
+
+        /* 远程中但隐私屏未开：深石板底 + 暖橙边框 */
+        .pill.tone-off {
+            background: rgba(24, 29, 42, 0.91);
+            border-color: rgba(251, 146, 60, 0.68);
+        }
+        .pill.tone-off .iconWrap {
+            background: rgba(251, 146, 60, 0.22);
+            color: #fb923c;
+        }
+        .pill.tone-off .dot {
+            background: #fb923c;
+            box-shadow: 0 0 6px rgba(251, 146, 60, 0.7);
+        }
+        .pill.tone-off .title  { color: #fff7ed; }
+        .pill.tone-off .detail { color: #fdba74; }
+
+        .iconWrap {
+            position: relative;
+            flex: none;
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            display: grid;
+            place-items: center;
+        }
+        .dot {
+            position: absolute;
+            top: -2px;
+            right: -2px;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            border: 1.5px solid rgba(15, 23, 42, 0.9);
+        }
+        .text {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+        .title {
+            font-size: 12.5px;
+            font-weight: 600;
+            line-height: 1.25;
+            letter-spacing: 0.01em;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .detail {
+            font-size: 10.5px;
+            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50%      { opacity: 0.55; transform: scale(0.88); }
+        }
+    </style>
+</head>
+<body>
+    <div id="stage" class="pos-bottom-right">
+        <div id="pill" class="pill tone-ok" style="display:none;">
+            <div class="iconWrap">
+                <span id="icon"></span>
+                <span class="dot"></span>
+            </div>
+            <div class="text">
+                <div id="title" class="title"></div>
+                <div id="detail" class="detail"></div>
+            </div>
+        </div>
+    </div>
+    <script>
+        const ICONS = {
+            ok: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/><path d="M9 12.2l2 2 4-4.2"/></svg>',
+            warn: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6 2.8 20h18.4L12 3.6z"/><path d="M12 9.8v4.2"/><circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"/></svg>',
+            error: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15 9l-6 6M9 9l6 6"/></svg>',
+            off: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>'
+        };
+
+        const stage = document.getElementById('stage');
+        const pill = document.getElementById('pill');
+        const iconEl = document.getElementById('icon');
+        const titleEl = document.getElementById('title');
+        const detailEl = document.getElementById('detail');
+
+        function render(state) {
+            if (!state || !state.visible) {
+                pill.style.display = 'none';
+                return;
+            }
+            const tone = ICONS[state.tone] ? state.tone : 'ok';
+            const pos = state.position || 'bottom-right';
+            stage.className = 'pos-' + pos;
+            pill.className = 'pill tone-' + tone;
+            iconEl.innerHTML = ICONS[tone];
+            titleEl.textContent = state.title || '';
+            detailEl.textContent = state.detail || '';
+            detailEl.style.display = state.detail ? 'block' : 'none';
+            pill.style.display = 'inline-flex';
+        }
+
+        if (window.remoteAudit) {
+            window.remoteAudit.onPrivacyBadgeUpdate(render);
+            window.remoteAudit.privacyBadgeGetState().then(render).catch(() => {});
+        }
+    </script>
+</body>
+</html>

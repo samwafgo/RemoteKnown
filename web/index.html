@@ -1557,6 +1557,31 @@
                         </div>
 
                         <div class="form-group">
+                            <div class="checkbox-group">
+                                <input type="checkbox" id="privacyStatusBadge">
+                                <label for="privacyStatusBadge">在屏幕角落显示隐私屏状态角标（防尴尬提醒）</label>
+                            </div>
+                            <div style="display:flex; gap:8px; align-items:center; margin-top:8px;">
+                                <label for="privacyStatusBadgePos" style="margin:0; font-size:12px; color:#536477; white-space:nowrap;">显示位置</label>
+                                <select id="privacyStatusBadgePos" style="flex:1;">
+                                    <option value="bottom-right">右下角（默认）</option>
+                                    <option value="top-right">右上角</option>
+                                    <option value="top-left">左上角</option>
+                                    <option value="bottom-left">左下角</option>
+                                    <option value="top-center">顶部居中</option>
+                                    <option value="bottom-center">底部居中</option>
+                                </select>
+                            </div>
+                            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; font-size:11px;">
+                                <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:99px; background:#06241c; color:#ecfdf5; border:1px solid rgba(52,211,153,.65);"><span style="width:6px; height:6px; border-radius:50%; background:#10b981;"></span>正常生效</span>
+                                <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:99px; background:#2e1b06; color:#fef3c7; border:1px solid rgba(251,191,36,.72);"><span style="width:6px; height:6px; border-radius:50%; background:#f59e0b;"></span>暂停 / 未全遮盖</span>
+                                <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:99px; background:#3e0b12; color:#fef2f2; border:1px solid rgba(248,113,113,.78);"><span style="width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>异常 / 开启失败</span>
+                                <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:99px; background:#181d2a; color:#fff7ed; border:1px solid rgba(251,146,60,.68);"><span style="width:6px; height:6px; border-radius:50%; background:#fb923c;"></span>远程中未开启</span>
+                            </div>
+                            <div class="help-text">仅在远端画面中可见（物理屏会被遮罩盖住），鼠标完全穿透、不抢焦点、不挡点击；用于远程控制时随时一眼确认隐私屏是否正常生效或出现异常。</div>
+                        </div>
+
+                        <div class="form-group">
                             <label>遮罩背景</label>
                             <div style="display:flex; gap:8px;">
                                 <select id="privacyPreset" style="flex:1;" onchange="privacyPresetPick()"></select>
@@ -2262,6 +2287,8 @@
                     document.getElementById('privacyFgColor').value = cfg.fg_color || '';
                     document.getElementById('privacyHideCursor').checked = !!cfg.hide_cursor;
                     document.getElementById('privacyBlockInput').checked = !!cfg.block_input;
+                    document.getElementById('privacyStatusBadge').checked = cfg.status_badge !== false;
+                    document.getElementById('privacyStatusBadgePos').value = cfg.status_badge_pos || 'bottom-right';
                     document.getElementById('privacyRequirePw').checked = !!cfg.require_password;
                     document.getElementById('privacyHotkey').value = cfg.hotkey || '';
                     document.getElementById('privacyMaxMinutes').value = cfg.max_minutes || 0;
@@ -2269,12 +2296,19 @@
                     document.getElementById('privacyLockOnEnd').checked = !!cfg.lock_on_end;
                     if (sel) sel.value = PRIVACY_PALETTE.some(c => c[1] === cfg.bg_color) ? cfg.bg_color : '';
                     privacyTriggerHelp();
+                    privacyBadgeToggleSync();
                 }
                 renderPrivacyStatus(st);
                 privacyMsg('');
             } catch (e) {
                 privacyMsg('读取隐私屏配置失败：' + e.message);
             }
+        }
+
+        function privacyBadgeToggleSync() {
+            const cb = document.getElementById('privacyStatusBadge');
+            const pos = document.getElementById('privacyStatusBadgePos');
+            if (cb && pos) pos.disabled = !cb.checked;
         }
 
         function privacyTriggerHelp() {
@@ -2337,6 +2371,8 @@
                 fg_color: document.getElementById('privacyFgColor').value.trim(),
                 hide_cursor: document.getElementById('privacyHideCursor').checked,
                 block_input: document.getElementById('privacyBlockInput').checked,
+                status_badge: document.getElementById('privacyStatusBadge').checked,
+                status_badge_pos: document.getElementById('privacyStatusBadgePos').value,
                 require_password: document.getElementById('privacyRequirePw').checked,
                 hotkey: document.getElementById('privacyHotkey').value.trim(),
                 max_minutes: parseInt(document.getElementById('privacyMaxMinutes').value, 10) || 0,
@@ -2401,7 +2437,10 @@
             if (t) t.addEventListener('change', privacyTriggerHelp);
             const countdown = document.getElementById('privacyAutoCountdown');
             if (countdown) countdown.addEventListener('change', privacyTriggerHelp);
+            const badgeCb = document.getElementById('privacyStatusBadge');
+            if (badgeCb) badgeCb.addEventListener('change', privacyBadgeToggleSync);
             privacyTriggerHelp();
+            privacyBadgeToggleSync();
         });
 
         // 监控对象页：规则版本 + 工具列表 + 高级编辑器一起加载（切 tab 与顶部标签直达共用）

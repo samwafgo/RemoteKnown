@@ -66,6 +66,10 @@ contextBridge.exposeInMainWorld('remoteAudit', {
     onPrivacyUpdate: (callback) => {
         ipcRenderer.on('privacyUpdate', (event, data) => callback(data));
     },
+    privacyBadgeGetState: () => ipcRenderer.invoke('privacyBadgeGetState'),
+    onPrivacyBadgeUpdate: (callback) => {
+        ipcRenderer.on('privacyBadgeUpdate', (event, data) => callback(data));
+    },
     // 解锁小窗
     unlockDone: (token) => ipcRenderer.invoke('unlockDone', token),
     unlockCancel: () => ipcRenderer.invoke('unlockCancel'),

@@ -65,6 +65,7 @@ func (s *Server) handlePrivacyConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"success": true,
 			"config":  s.privacy.Options(),
+			"status":  s.privacy.Status(),
 		})
 
 	default:

@@ -1,0 +1,260 @@
+const path = require('path');
+
+const BADGE_WIDTH = 320;
+const BADGE_HEIGHT = 64;
+const BADGE_MARGIN = 14;
+const VALID_POSITIONS = new Set([
+    'top-left', 'top-center', 'top-right',
+    'bottom-left', 'bottom-center', 'bottom-right'
+]);
+
+function normalizeBadgePos(pos) {
+    const value = String(pos || '').trim().toLowerCase();
+    return VALID_POSITIONS.has(value) ? value : 'bottom-right';
+}
+
+// derivePrivacyBadgeState 根据隐私屏与远程状态推导角落状态角标展示内容；返回 null 表示隐藏。
+function derivePrivacyBadgeState(privacyStatus, remoteStatus) {
+    if (!privacyStatus || !privacyStatus.status_badge) return null;
+    const remoteActive = !!(remoteStatus && remoteStatus.remote_active);
+    const position = normalizeBadgePos(privacyStatus.status_badge_pos);
+
+    if (privacyStatus.active) {
+        if (privacyStatus.desktop_locked) {
+            return {
+                visible: true,
+                tone: 'warn',
+                title: '隐私屏暂停',
+                detail: '当前处于锁屏或安全桌面',
+                position
+            };
+        }
+        if (Array.isArray(privacyStatus.uncovered) && privacyStatus.uncovered.length > 0) {
+            return {
+                visible: true,
+                tone: 'warn',
+                title: '隐私屏部分未遮盖',
+                detail: '存在高权限窗口：' + privacyStatus.uncovered.join('、'),
+                position
+            };
+        }
+        return {
+            visible: true,
+            tone: 'ok',
+            title: '隐私屏正常生效',
+            detail: '本机物理屏幕保护中',
+            position
+        };
+    }
+
+    if (privacyStatus.last_error) {
+        return {
+            visible: true,
+            tone: 'error',
+            title: '隐私屏异常',
+            detail: privacyStatus.last_error,
+            position
+        };
+    }
+
+    if (privacyStatus.auto_pending) {
+        return {
+            visible: true,
+            tone: 'warn',
+            title: '即将开启隐私屏',
+            detail: '倒计时确认中',
+            position
+        };
+    }
+
+    if (remoteActive && privacyStatus.trigger && privacyStatus.trigger !== 'off') {
+        if (privacyStatus.supported === false) {
+            return {
+                visible: true,
+                tone: 'error',
+                title: '隐私屏不可用',
+                detail: privacyStatus.reason || '当前系统版本不支持',
+                position
+            };
+        }
+        return {
+            visible: true,
+            tone: 'off',
+            title: '隐私屏未开启',
+            detail: '本机屏幕当前可见',
+            position
+        };
+    }
+
+    return null;
+}
+
+// computeBadgeBounds 按工作区（自动避开任务栏）和角落位置计算窗口坐标。
+function computeBadgeBounds(workArea, position, width = BADGE_WIDTH, height = BADGE_HEIGHT, margin = BADGE_MARGIN) {
+    const area = workArea || { x: 0, y: 0, width: 1280, height: 720 };
+    const pos = normalizeBadgePos(position);
+    let x;
+    if (pos.endsWith('-left')) {
+        x = area.x + margin;
+    } else if (pos.endsWith('-center')) {
+        x = area.x + Math.round((area.width - width) / 2);
+    } else {
+        x = area.x + area.width - width - margin;
+    }
+    let y;
+    if (pos.startsWith('top-')) {
+        y = area.y + margin;
+    } else {
+        y = area.y + area.height - height - margin;
+    }
+    return {
+        x: Math.max(area.x, x),
+        y: Math.max(area.y, y),
+        width,
+        height
+    };
+}
+
+// createPrivacyBadge 管理屏幕角落的隐私屏状态角标。
+// 特点：
+//   1. 不启用 setContentProtection，因此远端画面可见，物理屏幕在遮罩生效时被全屏遮罩盖住；
+//   2. setIgnoreMouseEvents(true) + focusable:false，鼠标完全穿透、不抢焦点、不挡任何操作；
+//   3. 仅在创建时设一次普通置顶层（floating），不与隐私屏遮罩的 topKeeper 互抢。
+function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
+    let badgeWindow = null;
+    let currentState = null;
+    let lastSignature = '';
+    let lastPos = '';
+
+    const isBadge = event => badgeWindow && !badgeWindow.isDestroyed() &&
+        event.sender === badgeWindow.webContents;
+
+    ipcMain.handle('privacyBadgeGetState', event => isBadge(event) ? currentState : null);
+
+    function getBounds(position) {
+        const display = screen && typeof screen.getPrimaryDisplay === 'function'
+            ? screen.getPrimaryDisplay()
+            : null;
+        return computeBadgeBounds(display && display.workArea, position);
+    }
+
+    function reposition() {
+        if (!badgeWindow || badgeWindow.isDestroyed() || !currentState) return;
+        const bounds = getBounds(currentState.position);
+        try {
+            badgeWindow.setBounds(bounds);
+        } catch (e) { /* 窗口关闭竞态，忽略 */ }
+    }
+
+    function publish() {
+        if (badgeWindow && !badgeWindow.isDestroyed() && currentState) {
+            badgeWindow.webContents.send('privacyBadgeUpdate', currentState);
+        }
+    }
+
+    function close() {
+        currentState = null;
+        lastSignature = '';
+        lastPos = '';
+        const win = badgeWindow;
+        badgeWindow = null;
+        if (win && !win.isDestroyed()) win.destroy();
+    }
+
+    function sync(privacyStatus, remoteStatus) {
+        const next = derivePrivacyBadgeState(privacyStatus, remoteStatus);
+        if (!next) {
+            close();
+            return;
+        }
+        const signature = JSON.stringify(next);
+        const posChanged = next.position !== lastPos;
+        currentState = next;
+        lastPos = next.position;
+
+        if (badgeWindow && !badgeWindow.isDestroyed()) {
+            if (posChanged) reposition();
+            if (signature !== lastSignature) {
+                lastSignature = signature;
+                publish();
+            }
+            return;
+        }
+
+        lastSignature = signature;
+        const bounds = getBounds(next.position);
+        const win = new BrowserWindow({
+            width: bounds.width,
+            height: bounds.height,
+            x: bounds.x,
+            y: bounds.y,
+            frame: false,
+            transparent: true,
+            backgroundColor: '#00000000',
+            hasShadow: false,
+            resizable: false,
+            movable: false,
+            minimizable: false,
+            maximizable: false,
+            fullscreenable: false,
+            focusable: false,
+            alwaysOnTop: true,
+            skipTaskbar: true,
+            show: false,
+            webPreferences: {
+                nodeIntegration: false,
+                contextIsolation: true,
+                preload: path.join(__dirname, 'preload.js')
+            }
+        });
+        badgeWindow = win;
+        try {
+            win.setIgnoreMouseEvents(true, { forward: true });
+            win.setAlwaysOnTop(true, 'floating');
+        } catch (e) {
+            console.error('隐私屏状态角标窗口配置失败:', e);
+        }
+        win.once('ready-to-show', () => {
+            if (badgeWindow !== win || !currentState) return;
+            if (typeof win.showInactive === 'function') {
+                win.showInactive();
+            } else {
+                win.show();
+            }
+            publish();
+        });
+        win.on('closed', () => {
+            if (badgeWindow === win) {
+                badgeWindow = null;
+                currentState = null;
+                lastSignature = '';
+                lastPos = '';
+            }
+        });
+        win.loadFile(path.join(__dirname, 'privacy-badge.html'));
+    }
+
+    const displayEvents = ['display-metrics-changed', 'display-added', 'display-removed'];
+    if (screen && typeof screen.on === 'function') {
+        for (const ev of displayEvents) screen.on(ev, reposition);
+    }
+
+    function destroy() {
+        if (screen && typeof screen.removeListener === 'function') {
+            for (const ev of displayEvents) screen.removeListener(ev, reposition);
+        }
+        close();
+    }
+
+    return { sync, close, destroy, reposition };
+}
+
+module.exports = {
+    BADGE_WIDTH,
+    BADGE_HEIGHT,
+    BADGE_MARGIN,
+    normalizeBadgePos,
+    derivePrivacyBadgeState,
+    computeBadgeBounds,
+    createPrivacyBadge
+};

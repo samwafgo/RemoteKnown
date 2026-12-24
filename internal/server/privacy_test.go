@@ -108,10 +108,13 @@ func TestPrivacyConfigRoundTrip(t *testing.T) {
 
 	in := `{"trigger":"manual","auto_countdown":true,"bg_color":"#0B3D91","fg_color":"#FFFFFF",
 	        "font_size":56,"bold":true,"hotkey":"Ctrl+Alt+P",
-	        "max_minutes":15,"lock_on_end":true,"fit":"contain"}`
-	code, _ := doJSON(t, srv.handlePrivacyConfig, http.MethodPost, in, nil)
+	        "max_minutes":15,"lock_on_end":true,"fit":"contain","status_badge":false,"status_badge_pos":"top-left"}`
+	code, postResp := doJSON(t, srv.handlePrivacyConfig, http.MethodPost, in, nil)
 	if code != http.StatusOK {
 		t.Fatalf("写配置状态码 = %d, 期望 200", code)
+	}
+	if st, ok := postResp["status"].(map[string]interface{}); !ok || st["status_badge_pos"] != "top-left" {
+		t.Fatalf("POST /api/privacy/config 应返回最新 status: %v", postResp)
 	}
 
 	code, raw := doJSON(t, srv.handlePrivacyConfig, http.MethodGet, "", nil)
@@ -120,13 +123,15 @@ func TestPrivacyConfigRoundTrip(t *testing.T) {
 	}
 	body := mustOptions(t, raw)
 	checks := map[string]interface{}{
-		"trigger":        "manual",
-		"auto_countdown": true,
-		"bg_color":       "#0B3D91",
-		"font_size":      float64(56),
-		"max_minutes":    float64(15),
-		"lock_on_end":    true,
-		"fit":            "contain",
+		"trigger":          "manual",
+		"auto_countdown":   true,
+		"bg_color":         "#0B3D91",
+		"font_size":        float64(56),
+		"max_minutes":      float64(15),
+		"lock_on_end":      true,
+		"fit":              "contain",
+		"status_badge":     false,
+		"status_badge_pos": "top-left",
 	}
 	for k, want := range checks {
 		if body[k] != want {
@@ -139,7 +144,7 @@ func TestPrivacyConfigRoundTrip(t *testing.T) {
 func TestPrivacyConfigSanitizesBadValues(t *testing.T) {
 	srv, _ := newPrivacyServer(t, false)
 
-	in := `{"trigger":"whatever","bg_color":"not-a-color","fit":"diagonal","font_size":9999}`
+	in := `{"trigger":"whatever","bg_color":"not-a-color","fit":"diagonal","font_size":9999,"status_badge_pos":"middle"}`
 	if code, _ := doJSON(t, srv.handlePrivacyConfig, http.MethodPost, in, nil); code != http.StatusOK {
 		t.Fatalf("写配置状态码 = %d, 期望 200", code)
 	}
@@ -157,6 +162,9 @@ func TestPrivacyConfigSanitizesBadValues(t *testing.T) {
 	}
 	if body["font_size"] == float64(9999) {
 		t.Errorf("越界字号未被纠正: %v", body["font_size"])
+	}
+	if body["status_badge_pos"] != "bottom-right" {
+		t.Errorf("非法 status_badge_pos 应回落为 bottom-right, 实际 %v", body["status_badge_pos"])
 	}
 }
 

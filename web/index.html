@@ -2240,9 +2240,16 @@
                     '这是 Windows 桌面模型的限制，离开该界面后会自动恢复。</span>';
             }
             if (st.uncovered && st.uncovered.length) {
+                const labels = {
+                    TaskManagerWindow: '任务管理器',
+                    RegEdit_RegEdit: '注册表编辑器',
+                    MMCMainFrame: '系统管理控制台',
+                    ConsoleWindowClass: '管理员命令行',
+                    CASCADIA_HOSTING_WINDOW_CLASS: '管理员终端'
+                };
                 html += '<br><span style="color:#b45309;">以下窗口盖不住，遮罩期间仍然可见：' +
-                    st.uncovered.map(privacyEsc).join('、') +
-                    '。这类窗口运行在更高的系统层级，普通权限的程序抢不到它上面。</span>';
+                    st.uncovered.map(c => privacyEsc(labels[c] || c)).join('、') +
+                    '。这类窗口运行在更高的系统层级，关闭或最小化即可恢复完整遮罩。</span>';
             }
             if (st.last_error) {
                 html += '<br><span style="color:#c53030;">上次失败：' + privacyEsc(st.last_error) + '</span>';

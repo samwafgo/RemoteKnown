@@ -28,7 +28,8 @@ test('derivePrivacyBadgeState covers normal, warning, error, remote-unprotected,
 
     const uncovered = derivePrivacyBadgeState({ ...base, active: true, uncovered: ['TaskManagerWindow'] }, { remote_active: true });
     assert.equal(uncovered.tone, 'warn');
-    assert.match(uncovered.detail, /TaskManagerWindow/);
+    assert.match(uncovered.detail, /任务管理器/);
+    assert.match(uncovered.detail, /关闭或最小化/);
 
     const err = derivePrivacyBadgeState({ ...base, active: false, last_error: '排除标志在运行中丢失' }, { remote_active: true });
     assert.equal(err.tone, 'error');

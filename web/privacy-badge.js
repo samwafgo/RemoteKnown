@@ -8,6 +8,18 @@ const VALID_POSITIONS = new Set([
     'bottom-left', 'bottom-center', 'bottom-right'
 ]);
 
+const UNCOVERED_CLASS_LABELS = {
+    TaskManagerWindow: '任务管理器',
+    RegEdit_RegEdit: '注册表编辑器',
+    MMCMainFrame: '系统管理控制台',
+    ConsoleWindowClass: '管理员命令行',
+    CASCADIA_HOSTING_WINDOW_CLASS: '管理员终端'
+};
+
+function formatUncoveredName(cls) {
+    return UNCOVERED_CLASS_LABELS[cls] || cls;
+}
+
 function normalizeBadgePos(pos) {
     const value = String(pos || '').trim().toLowerCase();
     return VALID_POSITIONS.has(value) ? value : 'bottom-right';
@@ -30,11 +42,12 @@ function derivePrivacyBadgeState(privacyStatus, remoteStatus) {
             };
         }
         if (Array.isArray(privacyStatus.uncovered) && privacyStatus.uncovered.length > 0) {
+            const labels = [...new Set(privacyStatus.uncovered.map(formatUncoveredName))];
             return {
                 visible: true,
                 tone: 'warn',
                 title: '隐私屏部分未遮盖',
-                detail: '存在高权限窗口：' + privacyStatus.uncovered.join('、'),
+                detail: '高权限窗口：' + labels.join('、') + '（关闭或最小化即可）',
                 position
             };
         }

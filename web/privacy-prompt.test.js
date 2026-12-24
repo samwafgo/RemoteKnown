@@ -205,3 +205,102 @@ test('tray menu includes immediate privacy enable without password gating and ha
     assert.equal(dialogs[0][0].title, '无法开启隐私屏');
     assert.match(dialogs[0][0].message, /隐私屏触发方式为「关闭」/);
 });
+
+test('tray icon badge, tooltip, and context menu distinguish privacy screen active state', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const source = fs.readFileSync(require.resolve('./main.js'), 'utf8');
+    const helpers = source.slice(source.indexOf('function selectTrayIconFile('), source.indexOf('// enablePrivacyFromTray'));
+    const menuFn = source.slice(source.indexOf('function buildTrayContextMenu('), source.indexOf('function createTray()'));
+    const updateFn = source.slice(source.indexOf('function updateTray('), source.indexOf('function setupIPC()'));
+
+    const imagesSet = [];
+    const tooltipsSet = [];
+    const menusSet = [];
+    const context = vm.createContext({
+        fs,
+        path,
+        __dirname,
+        tray: {
+            setImage: img => imagesSet.push(img),
+            setToolTip: tip => tooltipsSet.push(tip),
+            setContextMenu: menu => menusSet.push(menu)
+        },
+        nativeImage: {
+            createFromPath: p => ({
+                path: p,
+                isEmpty: () => false,
+                resize: () => ({ file: path.basename(p) })
+            })
+        },
+        Menu: { buildFromTemplate: tpl => tpl },
+        lastRemoteStatusData: null,
+        lastPrivacyStatus: null,
+        lastTrayIconFile: null,
+        lastTrayMenuPrivacyActive: null,
+        mainWindow: null,
+        requireUnlock: async () => true,
+        enablePrivacyFromTray: async () => {},
+        disablePrivacyFromTray: async () => {},
+        fetchAPI: async () => ({}),
+        showConfirmDialog: async () => false,
+        dialog: { showMessageBox: () => {} },
+        app: { quit: () => {} },
+        console: { error: () => {} }
+    });
+    vm.runInContext(helpers + '\n' + menuFn + '\n' + updateFn, context);
+
+    // Verify all 4 tray icon assets exist (legacy base icons are JPEG bytes; new privacy icons are true PNG)
+    for (const [remote, privacy, expected] of [
+        [false, false, 'tray-icon.png'],
+        [false, true, 'tray-icon-privacy.png'],
+        [true, false, 'tray-active.png'],
+        [true, true, 'tray-active-privacy.png']
+    ]) {
+        assert.equal(context.selectTrayIconFile(remote, privacy), expected);
+        const buf = fs.readFileSync(path.join(__dirname, 'assets', expected));
+        const head = buf.subarray(0, 8).toString('hex');
+        if (privacy) {
+            assert.equal(head, '89504e470d0a1a0a', `${expected} must be valid PNG`);
+        } else {
+            assert.ok(head === '89504e470d0a1a0a' || head.startsWith('ffd8ff'), `${expected} must be valid image`);
+        }
+    }
+
+    // State transitions update icon only on change, reflect privacy in tooltip and menu
+    context.updateTray({ remote_active: true, start_time: '', duration: '00:01:00' }, { active: false });
+    assert.equal(imagesSet.at(-1).file, 'tray-active.png');
+    assert.doesNotMatch(tooltipsSet.at(-1), /隐私屏：已开启/);
+    assert.ok(menusSet.at(-1).some(item => item.label === '立即开启隐私屏'));
+
+    context.updateTray(null, { active: true });
+    assert.equal(imagesSet.at(-1).file, 'tray-active-privacy.png');
+    assert.match(tooltipsSet.at(-1), /隐私屏：已开启/);
+    assert.ok(menusSet.at(-1).some(item => item.label === '撤除隐私屏（已开启）'));
+
+    // Repeating same state does not call setImage again
+    const countBefore = imagesSet.length;
+    context.updateTray({ remote_active: true, start_time: '', duration: '00:01:02' });
+    assert.equal(imagesSet.length, countBefore);
+
+    // Remote ends while privacy still active -> green shield with privacy badge
+    context.updateTray({ remote_active: false });
+    assert.equal(imagesSet.at(-1).file, 'tray-icon-privacy.png');
+    assert.match(tooltipsSet.at(-1), /隐私屏：已开启/);
+});
+
+test('prompt closes immediately if privacy is already active or shown reports expired', async () => {
+    const env = setup(async () => { throw new Error('自动隐私屏请求已过期或失效'); });
+    const st = env.status('session-exp');
+    env.prompt.sync(st);
+    assert.equal(env.windows[0].dead, false);
+    env.windows[0].emit('ready-to-show');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(env.windows[0].dead, true);
+
+    env.prompt.sync(env.status('session-active'));
+    assert.equal(env.windows[1].dead, false);
+    env.prompt.sync({ active: true, auto_pending: true, auto_request_id: 'session-active' });
+    assert.equal(env.windows[1].dead, true);
+});

@@ -110,13 +110,14 @@ func TestHumanDuration(t *testing.T) {
 
 type fakeMaskEngine struct {
 	running bool
+	unlock  bool
 	starts  int
 }
 
 func (e *fakeMaskEngine) active() bool               { return e.running }
-func (e *fakeMaskEngine) unlockPending() bool        { return false }
+func (e *fakeMaskEngine) unlockPending() bool        { return e.unlock }
 func (e *fakeMaskEngine) uncoveredWindows() []string { return nil }
-func (e *fakeMaskEngine) clearUnlockPending()        {}
+func (e *fakeMaskEngine) clearUnlockPending()        { e.unlock = false }
 func (e *fakeMaskEngine) stop()                      { e.running = false }
 func (e *fakeMaskEngine) start(Options) error {
 	e.starts++
@@ -466,5 +467,41 @@ func TestParseHexColorByteOrder(t *testing.T) {
 	}
 	if _, err := parseHexColor("nope"); err == nil {
 		t.Error("非法颜色应当报错")
+	}
+}
+
+func TestUnlockPendingClearedWhenPrivacyStops(t *testing.T) {
+	m, _ := newTestManager(t)
+	eng := &fakeMaskEngine{running: true, unlock: true}
+	m.eng = eng
+
+	if !m.Status().UnlockPending {
+		t.Fatal("遮罩生效且已按热键时应上报 unlock_pending")
+	}
+
+	// 远程结束自动撤除后，unlock_pending 必须同步清空，不能残留触发隐形解锁窗
+	m.Disable("远程会话结束")
+	if eng.unlock {
+		t.Fatal("Disable 后引擎 unlock 标记未清空")
+	}
+	if st := m.Status(); st.Active || st.UnlockPending {
+		t.Fatalf("Disable 后状态异常: %+v", st)
+	}
+
+	// 引擎自停（超时）或中途失效同样必须清掉 unlock_pending
+	eng.running = true
+	eng.unlock = true
+	eng.running = false
+	m.handleEngineStopped("达到最长持续时间")
+	if eng.unlock || m.Status().UnlockPending {
+		t.Fatal("handleEngineStopped 后 unlock_pending 未清空")
+	}
+
+	eng.running = true
+	eng.unlock = true
+	eng.running = false
+	m.handleEngineFailure("排除标志丢失")
+	if eng.unlock || m.Status().UnlockPending {
+		t.Fatal("handleEngineFailure 后 unlock_pending 未清空")
 	}
 }

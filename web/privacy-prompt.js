@@ -6,8 +6,30 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post, onStatus }) {
     let current = null;
     let dismissedRequestID = null;
     let pendingAction = false;
+    let expireTimer = null;
+
+    function clearExpireTimer() {
+        if (expireTimer) {
+            clearTimeout(expireTimer);
+            expireTimer = null;
+        }
+    }
+
+    function scheduleExpire(deadline) {
+        clearExpireTimer();
+        const ms = Date.parse(deadline);
+        if (!Number.isFinite(ms)) return;
+        // 后端倒计时到期后由状态同步关闭；加本地兜底超时，防止轮询中断时窗口残留挡住屏幕中央。
+        const delay = Math.max(0, ms - Date.now()) + 3000;
+        expireTimer = setTimeout(() => {
+            expireTimer = null;
+            close();
+        }, delay);
+        if (expireTimer.unref) expireTimer.unref();
+    }
 
     function close() {
+        clearExpireTimer();
         current = null;
         const win = promptWindow;
         promptWindow = null;
@@ -54,7 +76,7 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post, onStatus }) {
     });
 
     function sync(status) {
-        if (!status.auto_pending || !status.auto_request_id) {
+        if (!status || status.active || !status.auto_pending || !status.auto_request_id) {
             close();
             return;
         }
@@ -67,12 +89,14 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post, onStatus }) {
             // 一轮旧的状态请求可能晚于 shown 响应到达，不把倒计时拨回去。
             if (Date.parse(request.deadline) > Date.parse(current.deadline)) {
                 current.deadline = request.deadline;
+                scheduleExpire(current.deadline);
                 publish();
             }
             return;
         }
         close();
         current = request;
+        scheduleExpire(request.deadline);
         const win = new BrowserWindow({
             width: 440,
             height: 360,
@@ -104,10 +128,11 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post, onStatus }) {
                 const result = await post('/api/privacy/auto', {
                     request_id: request.request_id, action: 'shown'
                 });
-                if (promptWindow === win && result.status) sync(result.status);
+                if (promptWindow === win && result && result.status) sync(result.status);
             } catch (e) {
-                // 可能已到期或会话已结束，交给下一轮状态同步关闭窗口。
+                // 可能已到期或会话已结束；明确过期时立刻收掉，避免窗口残留。
                 console.error('隐私屏倒计时展示确认失败:', e.message);
+                if (promptWindow === win && /过期|失效/.test(e.message || '')) close();
             }
         });
         win.on('close', event => {
@@ -120,6 +145,7 @@ function createPrivacyPrompt({ BrowserWindow, ipcMain, post, onStatus }) {
         });
         win.on('closed', () => {
             if (promptWindow === win) {
+                clearExpireTimer();
                 promptWindow = null;
                 current = null;
             }

@@ -120,6 +120,10 @@ let isQuitting = false;  // 允许窗口真正关闭（而不是隐藏到托盘�
 let exitHandled = false; // 退出通知流程是否已经跑过，防止重入
 let backendProcess = null;
 let lastRemoteStatus = false; // 记录上一次的远程状态
+let lastRemoteStatusData = null; // 最近一次远程状态快照（供托盘组合隐私屏状态刷新）
+let lastPrivacyStatus = null; // 最近一次隐私屏状态快照
+let lastTrayIconFile = null; // 托盘当前图标文件名，避免每轮无变化时重复 setImage
+let lastTrayMenuPrivacyActive = null; // 托盘右键菜单当前反映的隐私屏状态
 let currentSessionStartTime = null; // 记录当前会话开始时间
 
 // --- 密码保护 ---
@@ -127,7 +131,7 @@ let currentSessionStartTime = null; // 记录当前会话开始时间
 let securityState = { enabled: false, has_password: false, silent_local: true, lock_tray: true };
 const UNLOCK_WINDOW_WIDTH = 340;
 let unlockWindow = null;
-let unlockPending = null;   // { resolve } —— 等待解锁小窗给出结果
+let unlockPending = null;   // { resolve, action, protectFromCapture, promise } —— 等待解锁小窗给出结果
 let lastUnlockToken = null; // 最近一次验证通过的令牌，供"修改安全设置"复用
 let securityStateLoaded = false; // 是否已经成功读到过一次安全状态
 let initialShowDone = false;
@@ -170,9 +174,7 @@ if (!gotTheLock) {
             ipcMain,
             post: fetchAPIPost,
             onStatus: (status) => {
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                    mainWindow.webContents.send('privacyUpdate', status);
-                }
+                syncPrivacyStatus(status);
             }
         });
 
@@ -273,9 +275,8 @@ if (!gotTheLock) {
                     // unlock_pending 表示用户在遮罩下按了热键，等着弹密码框。
                     const pv = await fetchAPI('/api/privacy/status');
                     if (pv) {
-                        mainWindow.webContents.send('privacyUpdate', pv);
-                        privacyPrompt.sync(pv);
-                        if (pv.unlock_pending) {
+                        syncPrivacyStatus(pv);
+                        if (pv.active && pv.unlock_pending) {
                             const cfg = await fetchAPI('/api/privacy/config');
                             handlePrivacyUnlockRequest(cfg);
                         }
@@ -602,20 +603,34 @@ function activateUnlockWindow() {
 
 // requireUnlock 弹出独立解锁小窗，等用户验证。
 // 用独立窗口而不是主窗口里的弹层，是因为"显示主窗口"本身就要先验证。
+// 仅在物理机隐私屏热键解锁（action === 'privacy'）时启用防抓屏，
+// 避免远程点击「显示主窗口」等入口时密码框对远端隐身，既看不见又在屏幕中央挡住点击。
 async function requireUnlock(action) {
     // 启动最初几秒还没拿到安全状态，先补一次，别让人趁这个空档溜过去
     if (!securityStateLoaded) await refreshSecurityState();
-    const needsPassword = action === 'privacy' ? securityState.enabled : isGated();
+    const needsPassword = (action === 'privacy' || action === 'privacy_tray') ? securityState.enabled : isGated();
     if (!needsPassword) return true;
 
-    // 已经开着一个解锁窗就聚焦它，不重复弹
+    const protectFromCapture = action === 'privacy';
+
+    // 已经开着同类型解锁窗就聚焦它，不重复弹；
+    // 若先前开着的是另一种操作（例如防抓屏隐私屏解锁窗），先关掉再按本次要求重开。
     if (unlockWindow && !unlockWindow.isDestroyed()) {
-        activateUnlockWindow();
-        return unlockPending ? unlockPending.promise : false;
+        if (unlockPending && unlockPending.action === action &&
+            unlockPending.protectFromCapture === protectFromCapture) {
+            activateUnlockWindow();
+            return unlockPending.promise;
+        }
+        const stalePending = unlockPending;
+        unlockPending = null;
+        const staleWin = unlockWindow;
+        unlockWindow = null;
+        try { staleWin.destroy(); } catch (e) { }
+        if (stalePending) stalePending.resolve(false);
     }
 
     const result = new Promise((resolve) => {
-        unlockPending = { resolve };
+        unlockPending = { resolve, action, protectFromCapture };
 
         unlockWindow = new BrowserWindow({
             width: UNLOCK_WINDOW_WIDTH,
@@ -626,7 +641,7 @@ async function requireUnlock(action) {
             maximizable: false,
             fullscreenable: false,
             alwaysOnTop: true,
-            skipTaskbar: true,
+            skipTaskbar: protectFromCapture,
             show: false,
             backgroundColor: '#fbfbfc',
             webPreferences: {
@@ -636,9 +651,11 @@ async function requireUnlock(action) {
             }
         });
 
-        // 密码框绝不能出现在远端画面里；隐私屏场景下还得压过全屏遮罩
+        // 仅在隐私屏遮罩下热键呼出时开启防抓屏；其余托盘/设置操作需对远端正常可见。
         try {
-            unlockWindow.setContentProtection(true);
+            if (protectFromCapture) {
+                unlockWindow.setContentProtection(true);
+            }
             unlockWindow.setAlwaysOnTop(true, 'screen-saver');
         } catch (e) {
             console.error('解锁窗置顶/防抓屏设置失败:', e);
@@ -688,12 +705,14 @@ async function handlePrivacyUnlockRequest(cfg) {
         const opt = cfg && cfg.options ? cfg.options : cfg;
         const needPw = opt && opt.require_password && securityState.enabled;
         if (!needPw) {
-            await privacyDisable('');
+            const res = await privacyDisable('');
+            if (res && res.status && typeof syncPrivacyStatus === 'function') syncPrivacyStatus(res.status);
             return;
         }
         const ok = await requireUnlock('privacy');
         if (ok) {
-            await privacyDisable('');
+            const res = await privacyDisable('');
+            if (res && res.status && typeof syncPrivacyStatus === 'function') syncPrivacyStatus(res.status);
         } else {
             // 用户取消了，清掉标记，别让它每轮都重复弹
             await fetchAPIPost('/api/privacy/unlock-ack', {}).catch(() => {});
@@ -762,154 +781,34 @@ function createWindow() {
     });
 }
 
-// enablePrivacyFromTray 从托盘一键开启隐私屏。
-// 开启遮罩属于防护动作，不设密码闸门，避免紧急遮屏时反被密码框拖住；
-// 如果触发方式仍是「关闭」或系统不支持，弹窗把后端原因清楚地告诉用户。
-async function enablePrivacyFromTray() {
-    try {
-        const result = await fetchAPIPost('/api/privacy/enable', {});
-        if (result && result.status) {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send('privacyUpdate', result.status);
-            }
-            if (privacyPrompt) privacyPrompt.sync(result.status);
-        }
-    } catch (error) {
-        console.error('托盘开启隐私屏失败:', error);
-        const opts = {
-            type: 'warning',
-            title: '无法开启隐私屏',
-            message: (error && error.message) || '开启隐私屏失败'
-        };
-        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
-            dialog.showMessageBox(mainWindow, opts);
-        } else {
-            dialog.showMessageBox(opts);
-        }
+// syncPrivacyStatus 统一同步隐私屏状态：推送给主窗口、同步倒计时弹窗、
+// 在遮罩已关闭时顺手清理防抓屏解锁窗（避免残留成屏幕中央隐形遮挡区），并刷新托盘角标和菜单。
+function syncPrivacyStatus(pv) {
+    if (!pv) return;
+    lastPrivacyStatus = pv;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('privacyUpdate', pv);
     }
+    if (privacyPrompt) privacyPrompt.sync(pv);
+    if (!pv.active && unlockWindow && !unlockWindow.isDestroyed() &&
+        unlockPending && unlockPending.protectFromCapture) {
+        finishUnlock(false, null);
+    }
+    updateTray(null, pv);
 }
 
-function createTray() {
-    const assetsDir = path.join(__dirname, 'assets');
-    const iconPath = path.join(assetsDir, 'tray-icon.png');
-
-    try {
-        if (fs.existsSync(iconPath)) {
-            let image = nativeImage.createFromPath(iconPath);
-            if (!image.isEmpty()) {
-                image = image.resize({ width: 16, height: 16 });
-                tray = new Tray(image);
-            } else {
-                tray = new Tray(nativeImage.createEmpty());
-            }
-        } else {
-            tray = new Tray(nativeImage.createEmpty());
-        }
-    } catch (e) {
-        try {
-            tray = new Tray(nativeImage.createEmpty());
-        } catch (e2) {
-            console.log('无法创建托盘图标:', e2);
-            return;
-        }
+// selectTrayIconFile 根据远程状态与隐私屏状态选择托盘图标（隐私屏开启时带蓝色锁角标）。
+function selectTrayIconFile(remoteActive, privacyActive) {
+    if (remoteActive) {
+        return privacyActive ? 'tray-active-privacy.png' : 'tray-active.png';
     }
-
-    tray.setToolTip('远程知道了 - 未检测到远程控制');
-
-    const contextMenu = Menu.buildFromTemplate([
-        {
-            label: '显示主窗口', click: async () => {
-                if (!await requireUnlock('show')) return;
-                if (mainWindow) mainWindow.show();
-            }
-        },
-        {
-            label: '查看状态', click: async () => {
-                if (!await requireUnlock('status')) return;
-                try {
-                    const status = await fetchAPI('/api/status');
-                    if (status && mainWindow) {
-                        const msg = status.remote_active
-                            ? `远程控制进行中\n开始时间: ${status.start_time}`
-                            : '未检测到远程控制';
-                        // 带上父窗口，避免弹到主窗口后面看不见
-                        dialog.showMessageBox(mainWindow, {
-                            type: 'info',
-                            title: '远程状态',
-                            message: msg
-                        });
-                    }
-                } catch (error) {
-                    console.error('获取状态失败:', error);
-                    if (mainWindow) {
-                        dialog.showMessageBox(mainWindow, {
-                            type: 'error',
-                            title: '错误',
-                            message: '无法获取远程状态: ' + error.message
-                        });
-                    }
-                }
-            }
-        },
-        {
-            label: '立即开启隐私屏', click: async () => {
-                await enablePrivacyFromTray();
-            }
-        },
-        { type: 'separator' },
-        {
-            label: '退出', click: async () => {
-                if (!await requireUnlock('quit')) return;
-                // 明说退出的后果：本机不再被监控，并且会往手机推一条提醒。
-                // 退出是不可逆的动作（停了监控），所以一律弹确认框，不看有没有设密码。
-                const ok = await showConfirmDialog({
-                    title: '确认退出',
-                    message: '确认退出「远程知道了」？',
-                    detail: '退出后本机将不再被监控，并会向你配置的通知渠道发送一条退出提醒。',
-                    confirmText: '确认退出',
-                    cancelText: '取消',
-                    icon: 'exit'
-                });
-                if (!ok) return;
-                isQuitting = true;
-                app.quit();
-            }
-        }
-    ]);
-
-    tray.setContextMenu(contextMenu);
-    tray.on('click', async () => {
-        if (!mainWindow) return;
-        if (mainWindow.isVisible()) {
-            mainWindow.hide();
-            return;
-        }
-        // 单击展开主窗口和菜单里的"显示主窗口"是同一件事，闸门也一样
-        if (!await requireUnlock('show')) return;
-        mainWindow.show();
-    });
+    return privacyActive ? 'tray-icon-privacy.png' : 'tray-icon.png';
 }
 
-function updateTray(status) {
-    if (!tray) return;
-
-    const iconFile = status.remote_active ? 'tray-active.png' : 'tray-icon.png';
-    const iconPath = path.join(__dirname, 'assets', iconFile);
-
-    try {
-        if (fs.existsSync(iconPath)) {
-            let image = nativeImage.createFromPath(iconPath);
-            if (!image.isEmpty()) {
-                image = image.resize({ width: 16, height: 16 });
-                tray.setImage(image);
-            }
-        }
-    } catch (e) {
-        console.error('更新托盘图标失败:', e);
-    }
-
+// formatTrayTooltip 组合远程状态与隐私屏状态生成托盘悬停提示。
+function formatTrayTooltip(status, privacyActive) {
     let tooltip;
-    if (status.remote_active) {
+    if (status && status.remote_active) {
         let startTimeStr = '未知';
         if (status.start_time) {
             try {
@@ -931,7 +830,226 @@ function updateTray(status) {
     } else {
         tooltip = '远程知道了 - 安全';
     }
-    tray.setToolTip(tooltip);
+    if (privacyActive) {
+        tooltip += '\n隐私屏：已开启';
+    }
+    return tooltip;
+}
+
+// enablePrivacyFromTray 从托盘一键开启隐私屏。
+// 开启遮罩属于防护动作，不设密码闸门，避免紧急遮屏时反被密码框拖住；
+// 如果触发方式仍是「关闭」或系统不支持，弹窗把后端原因清楚地告诉用户。
+async function enablePrivacyFromTray() {
+    try {
+        const result = await fetchAPIPost('/api/privacy/enable', {});
+        if (result && result.status) {
+            if (typeof syncPrivacyStatus === 'function') {
+                syncPrivacyStatus(result.status);
+            } else {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('privacyUpdate', result.status);
+                }
+                if (privacyPrompt) privacyPrompt.sync(result.status);
+            }
+        }
+    } catch (error) {
+        console.error('托盘开启隐私屏失败:', error);
+        const opts = {
+            type: 'warning',
+            title: '无法开启隐私屏',
+            message: (error && error.message) || '开启隐私屏失败'
+        };
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+            dialog.showMessageBox(mainWindow, opts);
+        } else {
+            dialog.showMessageBox(opts);
+        }
+    }
+}
+
+// disablePrivacyFromTray 从托盘撤除隐私屏（需要密码时弹出远端可见的解锁框）。
+async function disablePrivacyFromTray() {
+    try {
+        await refreshSecurityState();
+        const cfg = await fetchAPI('/api/privacy/config');
+        const opt = cfg && cfg.options ? cfg.options : cfg;
+        const needPw = opt && opt.require_password && securityState.enabled;
+        if (needPw && !await requireUnlock('privacy_tray')) {
+            return;
+        }
+        const result = await privacyDisable('');
+        if (result && result.status) {
+            syncPrivacyStatus(result.status);
+        }
+    } catch (error) {
+        console.error('托盘撤除隐私屏失败:', error);
+        const opts = {
+            type: 'warning',
+            title: '无法撤除隐私屏',
+            message: (error && error.message) || '撤除隐私屏失败'
+        };
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+            dialog.showMessageBox(mainWindow, opts);
+        } else {
+            dialog.showMessageBox(opts);
+        }
+    }
+}
+
+function buildTrayContextMenu(privacyActive) {
+    return Menu.buildFromTemplate([
+        {
+            label: '显示主窗口', click: async () => {
+                if (!await requireUnlock('show')) return;
+                if (mainWindow) {
+                    if (mainWindow.isMinimized()) mainWindow.restore();
+                    mainWindow.show();
+                    mainWindow.focus();
+                }
+            }
+        },
+        {
+            label: '查看状态', click: async () => {
+                if (!await requireUnlock('status')) return;
+                try {
+                    const status = await fetchAPI('/api/status');
+                    if (status && mainWindow) {
+                        const msg = status.remote_active
+                            ? `远程控制进行中\n开始时间: ${status.start_time}`
+                            : '未检测到远程控制';
+                        const opts = {
+                            type: 'info',
+                            title: '远程状态',
+                            message: msg + (lastPrivacyStatus && lastPrivacyStatus.active ? '\n隐私屏：已开启' : '')
+                        };
+                        if (mainWindow.isVisible()) {
+                            dialog.showMessageBox(mainWindow, opts);
+                        } else {
+                            dialog.showMessageBox(opts);
+                        }
+                    }
+                } catch (error) {
+                    console.error('获取状态失败:', error);
+                    const opts = {
+                        type: 'error',
+                        title: '错误',
+                        message: '无法获取远程状态: ' + error.message
+                    };
+                    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+                        dialog.showMessageBox(mainWindow, opts);
+                    } else {
+                        dialog.showMessageBox(opts);
+                    }
+                }
+            }
+        },
+        privacyActive
+            ? {
+                label: '撤除隐私屏（已开启）', click: async () => {
+                    await disablePrivacyFromTray();
+                }
+            }
+            : {
+                label: '立即开启隐私屏', click: async () => {
+                    await enablePrivacyFromTray();
+                }
+            },
+        { type: 'separator' },
+        {
+            label: '退出', click: async () => {
+                if (!await requireUnlock('quit')) return;
+                // 明说退出的后果：本机不再被监控，并且会往手机推一条提醒。
+                // 退出是不可逆的动作（停了监控），所以一律弹确认框，不看有没有设密码。
+                const ok = await showConfirmDialog({
+                    title: '确认退出',
+                    message: '确认退出「远程知道了」？',
+                    detail: '退出后本机将不再被监控，并会向你配置的通知渠道发送一条退出提醒。',
+                    confirmText: '确认退出',
+                    cancelText: '取消',
+                    icon: 'exit'
+                });
+                if (!ok) return;
+                isQuitting = true;
+                app.quit();
+            }
+        }
+    ]);
+}
+
+function createTray() {
+    const assetsDir = path.join(__dirname, 'assets');
+    const iconPath = path.join(assetsDir, 'tray-icon.png');
+
+    try {
+        if (fs.existsSync(iconPath)) {
+            let image = nativeImage.createFromPath(iconPath);
+            if (!image.isEmpty()) {
+                image = image.resize({ width: 16, height: 16 });
+                tray = new Tray(image);
+                lastTrayIconFile = 'tray-icon.png';
+            } else {
+                tray = new Tray(nativeImage.createEmpty());
+            }
+        } else {
+            tray = new Tray(nativeImage.createEmpty());
+        }
+    } catch (e) {
+        try {
+            tray = new Tray(nativeImage.createEmpty());
+        } catch (e2) {
+            console.log('无法创建托盘图标:', e2);
+            return;
+        }
+    }
+
+    tray.setToolTip('远程知道了 - 未检测到远程控制');
+    lastTrayMenuPrivacyActive = false;
+    tray.setContextMenu(buildTrayContextMenu(false));
+    tray.on('click', async () => {
+        if (!mainWindow) return;
+        if (mainWindow.isVisible()) {
+            mainWindow.hide();
+            return;
+        }
+        // 单击展开主窗口和菜单里的"显示主窗口"是同一件事，闸门也一样
+        if (!await requireUnlock('show')) return;
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+    });
+}
+
+function updateTray(remoteStatus, privacyStatus) {
+    if (remoteStatus) lastRemoteStatusData = remoteStatus;
+    if (privacyStatus) lastPrivacyStatus = privacyStatus;
+    if (!tray) return;
+
+    const remoteActive = !!(lastRemoteStatusData && lastRemoteStatusData.remote_active);
+    const privacyActive = !!(lastPrivacyStatus && lastPrivacyStatus.active);
+    const iconFile = selectTrayIconFile(remoteActive, privacyActive);
+
+    if (iconFile !== lastTrayIconFile) {
+        const iconPath = path.join(__dirname, 'assets', iconFile);
+        try {
+            if (fs.existsSync(iconPath)) {
+                let image = nativeImage.createFromPath(iconPath);
+                if (!image.isEmpty()) {
+                    image = image.resize({ width: 16, height: 16 });
+                    tray.setImage(image);
+                    lastTrayIconFile = iconFile;
+                }
+            }
+        } catch (e) {
+            console.error('更新托盘图标失败:', e);
+        }
+    }
+
+    if (privacyActive !== lastTrayMenuPrivacyActive) {
+        lastTrayMenuPrivacyActive = privacyActive;
+        tray.setContextMenu(buildTrayContextMenu(privacyActive));
+    }
+
+    tray.setToolTip(formatTrayTooltip(lastRemoteStatusData, privacyActive));
 }
 
 function setupIPC() {
@@ -1139,13 +1257,17 @@ function setupIPC() {
     ipcMain.handle('privacyEnable', async () => {
         return await privacyCall(async () => {
             const result = await fetchAPIPost('/api/privacy/enable', {});
-            if (result && result.status && privacyPrompt) privacyPrompt.sync(result.status);
+            if (result && result.status) syncPrivacyStatus(result.status);
             return result;
         });
     });
 
     ipcMain.handle('privacyDisable', async (event, password) => {
-        return await privacyCall(() => privacyDisable(password));
+        return await privacyCall(async () => {
+            const result = await privacyDisable(password);
+            if (result && result.status) syncPrivacyStatus(result.status);
+            return result;
+        });
     });
 
     ipcMain.handle('securityGetState', async () => {

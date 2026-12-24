@@ -681,6 +681,7 @@ func (e *engine) start(o Options) error {
 
 func (e *engine) stop() {
 	e.mu.Lock()
+	e.clearUnlockPending()
 	if !e.running {
 		e.mu.Unlock()
 		return
@@ -988,6 +989,7 @@ func (e *engine) loop(hwnd uintptr, bg *dib, font uintptr, fg uint32, hk hotkey,
 // 不能调 stop()：那会等 doneCh，而我们就在这个 goroutine 里，会死锁。
 func (e *engine) selfStop() {
 	e.mu.Lock()
+	e.clearUnlockPending()
 	e.running = false
 	e.mu.Unlock()
 }

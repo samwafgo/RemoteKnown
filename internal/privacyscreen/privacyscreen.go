@@ -400,14 +400,15 @@ func (m *Manager) Status() Status {
 	defer m.mu.Unlock()
 
 	ok, build := platformSupported()
+	active := m.eng.active()
 	st := Status{
 		Supported:     ok,
 		Build:         build,
 		MinBuild:      minBuild,
-		Active:        m.eng.active(),
+		Active:        active,
 		Trigger:       m.Options().Trigger,
 		DesktopLocked: desktopLocked(),
-		UnlockPending: m.eng.unlockPending(),
+		UnlockPending: active && m.eng.unlockPending(),
 		Uncovered:     m.eng.uncoveredWindows(),
 		LastError:     m.lastErr,
 	}
@@ -481,6 +482,7 @@ func (m *Manager) Disable(reason string) {
 // disableLocked 撤除遮罩并通知。waitForNotify 只在进程退出时为真。
 func (m *Manager) disableLocked(reason string, waitForNotify bool) {
 	m.cancelAutoLocked()
+	m.eng.clearUnlockPending()
 	if !m.eng.active() {
 		return
 	}
@@ -517,6 +519,7 @@ func (m *Manager) handleEngineFailure(msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// 引擎在自己的 goroutine 里已经停下了，这里不能再调 stop()
+	m.eng.clearUnlockPending()
 	m.startedAt = time.Time{}
 	m.fail("隐私屏中途失效", errors.New(msg), "运行中自检")
 }
@@ -525,6 +528,7 @@ func (m *Manager) handleEngineFailure(msg string) {
 // 它已经在自己的 goroutine 里收拾干净了，这里只需清状态并通知。
 func (m *Manager) handleEngineStopped(reason string) {
 	m.mu.Lock()
+	m.eng.clearUnlockPending()
 	lasted := time.Duration(0)
 	if !m.startedAt.IsZero() {
 		lasted = time.Since(m.startedAt)

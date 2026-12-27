@@ -200,9 +200,23 @@
             pill.style.display = 'inline-flex';
         }
 
+        // 首帧直接从 query 渲染，避免 transparent + show:false 下首屏空白导致不触发绘制。
+        const params = new URLSearchParams(location.search);
+        if (params.get('title')) {
+            render({
+                visible: true,
+                tone: params.get('tone') || 'ok',
+                title: params.get('title') || '',
+                detail: params.get('detail') || '',
+                position: params.get('position') || 'bottom-right'
+            });
+        }
+
         if (window.remoteAudit) {
             window.remoteAudit.onPrivacyBadgeUpdate(render);
-            window.remoteAudit.privacyBadgeGetState().then(render).catch(() => {});
+            window.remoteAudit.privacyBadgeGetState().then(state => {
+                if (state) render(state);
+            }).catch(() => {});
         }
     </script>
 </body>

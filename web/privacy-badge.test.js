@@ -47,6 +47,12 @@ test('derivePrivacyBadgeState covers normal, warning, error, remote-unprotected,
     const unsupported = derivePrivacyBadgeState({ ...base, supported: false, reason: '需要 build 19041' }, { remote_active: true });
     assert.equal(unsupported.tone, 'error');
     assert.equal(unsupported.title, '隐私屏不可用');
+
+    // Old daemon omitting status_badge (undefined) still defaults to showing the badge
+    const legacy = derivePrivacyBadgeState({ active: true }, { remote_active: false });
+    assert.equal(legacy.tone, 'ok');
+    assert.equal(legacy.title, '隐私屏正常生效');
+    assert.equal(legacy.position, 'bottom-right');
 });
 
 test('computeBadgeBounds positions badge in all 6 slots respecting workArea and fallback', () => {
@@ -89,7 +95,7 @@ test('computeBadgeBounds positions badge in all 6 slots respecting workArea and 
     });
 });
 
-test('createPrivacyBadge is click-through, non-focusable, repositions on config/display change, and closes when idle', () => {
+test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish-load fallback, and self-heals visibility', () => {
     const windows = [];
     const handlers = new Map();
     const screen = new EventEmitter();
@@ -101,20 +107,25 @@ test('createPrivacyBadge is click-through, non-focusable, repositions on config/
             super();
             this.opts = opts;
             this.dead = false;
+            this.visible = false;
             this.boundsHistory = [];
             this.messages = [];
-            this.ignoreMouse = null;
-            this.alwaysOnTopArgs = null;
-            this.webContents = { send: (ch, data) => this.messages.push([ch, data]) };
+            this.ignoreMouseCalls = [];
+            this.alwaysOnTopCalls = [];
+            this.showCalls = 0;
+            this.webContents = Object.assign(new EventEmitter(), {
+                send: (ch, data) => this.messages.push([ch, data])
+            });
             windows.push(this);
         }
         isDestroyed() { return this.dead; }
-        destroy() { this.dead = true; this.emit('closed'); }
-        setIgnoreMouseEvents(...args) { this.ignoreMouse = args; }
-        setAlwaysOnTop(...args) { this.alwaysOnTopArgs = args; }
+        isVisible() { return this.visible; }
+        destroy() { this.dead = true; this.visible = false; this.emit('closed'); }
+        setIgnoreMouseEvents(...args) { this.ignoreMouseCalls.push(args); }
+        setAlwaysOnTop(...args) { this.alwaysOnTopCalls.push(args); }
         setBounds(b) { this.boundsHistory.push(b); }
-        showInactive() { this.shownInactive = true; }
-        loadFile(p) { this.loaded = p; }
+        showInactive() { this.visible = true; this.showCalls++; }
+        loadFile(p, opts) { this.loaded = { p, opts }; }
     }
 
     const badge = createPrivacyBadge({
@@ -130,35 +141,48 @@ test('createPrivacyBadge is click-through, non-focusable, repositions on config/
     assert.equal(win.opts.transparent, true);
     assert.equal(win.opts.focusable, false);
     assert.equal(win.opts.skipTaskbar, true);
-    assert.deepEqual(win.ignoreMouse, [true, { forward: true }]);
-    assert.deepEqual(win.alwaysOnTopArgs, [true, 'floating']);
+    assert.equal(win.loaded.opts.query.tone, 'ok');
+    assert.equal(win.loaded.opts.query.title, '隐私屏正常生效');
 
-    win.emit('ready-to-show');
-    assert.equal(win.shownInactive, true);
+    // Even if ready-to-show never fires, did-finish-load reveals and reapplies topmost/click-through
+    win.webContents.emit('did-finish-load');
+    assert.equal(win.showCalls, 1);
+    assert.equal(win.visible, true);
+    assert.deepEqual(win.ignoreMouseCalls.at(-1), [true]);
+    assert.deepEqual(win.alwaysOnTopCalls.at(-1), [true, 'floating']);
     assert.equal(win.messages.length, 1);
 
     // Reject IPC from unrelated windows; accept from badge window
     assert.equal(handlers.get('privacyBadgeGetState')({ sender: {} }), null);
     assert.equal(handlers.get('privacyBadgeGetState')({ sender: win.webContents }).tone, 'ok');
 
-    // Duplicate poll with identical state should not resend IPC or setBounds
+    // Duplicate poll with identical state while visible should not resend IPC or setBounds
+    const boundsBefore = win.boundsHistory.length;
     badge.sync(activeStatus, { remote_active: true });
     assert.equal(win.messages.length, 1);
-    assert.equal(win.boundsHistory.length, 0);
+    assert.equal(win.boundsHistory.length, boundsBefore);
+
+    // If OS hides the window, next sync self-heals by re-revealing it
+    win.visible = false;
+    badge.sync(activeStatus, { remote_active: true });
+    assert.equal(win.showCalls, 2);
+    assert.equal(win.visible, true);
 
     // Changing position repositions immediately and publishes updated position
+    const boundsBeforePos = win.boundsHistory.length;
     badge.sync({ ...activeStatus, status_badge_pos: 'top-left' }, { remote_active: true });
-    assert.equal(win.boundsHistory.length, 1);
-    assert.equal(win.boundsHistory[0].x, BADGE_MARGIN);
-    assert.equal(win.boundsHistory[0].y, BADGE_MARGIN);
+    assert.equal(win.boundsHistory.length, boundsBeforePos + 1);
+    assert.equal(win.boundsHistory.at(-1).x, BADGE_MARGIN);
+    assert.equal(win.boundsHistory.at(-1).y, BADGE_MARGIN);
     assert.equal(win.messages.at(-1)[1].position, 'top-left');
 
     // Display metrics change triggers reposition
+    const boundsBeforeDisplay = win.boundsHistory.length;
     workArea = { x: 0, y: 0, width: 1280, height: 720 };
     screen.emit('display-metrics-changed');
-    assert.equal(win.boundsHistory.length, 2);
+    assert.equal(win.boundsHistory.length, boundsBeforeDisplay + 1);
 
-    // Turning off badge or returning to idle closes window cleanly
+    // Turning off badge closes window cleanly
     badge.sync({ ...activeStatus, status_badge: false }, { remote_active: true });
     assert.equal(win.dead, true);
 

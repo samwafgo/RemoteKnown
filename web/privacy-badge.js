@@ -26,8 +26,9 @@ function normalizeBadgePos(pos) {
 }
 
 // derivePrivacyBadgeState 根据隐私屏与远程状态推导角落状态角标展示内容；返回 null 表示隐藏。
+// 仅在 status_badge 显式为 false 时关闭；若旧版守护进程未返回该字段（undefined），按默认开启处理。
 function derivePrivacyBadgeState(privacyStatus, remoteStatus) {
-    if (!privacyStatus || !privacyStatus.status_badge) return null;
+    if (!privacyStatus || privacyStatus.status_badge === false) return null;
     const remoteActive = !!(remoteStatus && remoteStatus.remote_active);
     const position = normalizeBadgePos(privacyStatus.status_badge_pos);
 
@@ -132,12 +133,13 @@ function computeBadgeBounds(workArea, position, width = BADGE_WIDTH, height = BA
 // 特点：
 //   1. 不启用 setContentProtection，因此远端画面可见，物理屏幕在遮罩生效时被全屏遮罩盖住；
 //   2. setIgnoreMouseEvents(true) + focusable:false，鼠标完全穿透、不抢焦点、不挡任何操作；
-//   3. 仅在创建时设一次普通置顶层（floating），不与隐私屏遮罩的 topKeeper 互抢。
+//   3. 仅在显示或状态切换时设一次普通置顶层（floating），不与隐私屏遮罩的 topKeeper 互抢。
 function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
     let badgeWindow = null;
     let currentState = null;
     let lastSignature = '';
     let lastPos = '';
+    let winShown = false;
 
     const isBadge = event => badgeWindow && !badgeWindow.isDestroyed() &&
         event.sender === badgeWindow.webContents;
@@ -165,10 +167,35 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
         }
     }
 
+    function applyWindowFlags(win) {
+        try {
+            win.setIgnoreMouseEvents(true);
+            win.setAlwaysOnTop(true, 'floating');
+        } catch (e) {
+            console.error('隐私屏状态角标窗口配置失败:', e);
+        }
+    }
+
+    function reveal(win) {
+        if (badgeWindow !== win || win.isDestroyed() || !currentState) return;
+        winShown = true;
+        reposition();
+        if (typeof win.showInactive === 'function') {
+            win.showInactive();
+        } else if (typeof win.show === 'function') {
+            win.show();
+        }
+        // Windows 下无焦点透明窗口必须在 showInactive 之后再设一次置顶与鼠标穿透，
+        // 否则容易在托盘菜单关闭后落到普通窗口后面。
+        applyWindowFlags(win);
+        publish();
+    }
+
     function close() {
         currentState = null;
         lastSignature = '';
         lastPos = '';
+        winShown = false;
         const win = badgeWindow;
         badgeWindow = null;
         if (win && !win.isDestroyed()) win.destroy();
@@ -187,14 +214,21 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
 
         if (badgeWindow && !badgeWindow.isDestroyed()) {
             if (posChanged) reposition();
+            if (winShown && typeof badgeWindow.isVisible === 'function' && !badgeWindow.isVisible()) {
+                reveal(badgeWindow);
+                lastSignature = signature;
+                return;
+            }
             if (signature !== lastSignature) {
                 lastSignature = signature;
+                if (winShown) applyWindowFlags(badgeWindow);
                 publish();
             }
             return;
         }
 
         lastSignature = signature;
+        winShown = false;
         const bounds = getBounds(next.position);
         const win = new BrowserWindow({
             width: bounds.width,
@@ -203,7 +237,6 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
             y: bounds.y,
             frame: false,
             transparent: true,
-            backgroundColor: '#00000000',
             hasShadow: false,
             resizable: false,
             movable: false,
@@ -221,30 +254,33 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
             }
         });
         badgeWindow = win;
-        try {
-            win.setIgnoreMouseEvents(true, { forward: true });
-            win.setAlwaysOnTop(true, 'floating');
-        } catch (e) {
-            console.error('隐私屏状态角标窗口配置失败:', e);
+        applyWindowFlags(win);
+
+        const onReady = () => {
+            if (!winShown) reveal(win);
+            else publish();
+        };
+        win.once('ready-to-show', onReady);
+        if (win.webContents && typeof win.webContents.once === 'function') {
+            win.webContents.once('did-finish-load', onReady);
         }
-        win.once('ready-to-show', () => {
-            if (badgeWindow !== win || !currentState) return;
-            if (typeof win.showInactive === 'function') {
-                win.showInactive();
-            } else {
-                win.show();
-            }
-            publish();
-        });
         win.on('closed', () => {
             if (badgeWindow === win) {
                 badgeWindow = null;
                 currentState = null;
                 lastSignature = '';
                 lastPos = '';
+                winShown = false;
             }
         });
-        win.loadFile(path.join(__dirname, 'privacy-badge.html'));
+        win.loadFile(path.join(__dirname, 'privacy-badge.html'), {
+            query: {
+                tone: next.tone,
+                title: next.title,
+                detail: next.detail || '',
+                position: next.position
+            }
+        });
     }
 
     const displayEvents = ['display-metrics-changed', 'display-added', 'display-removed'];

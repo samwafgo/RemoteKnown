@@ -132,14 +132,17 @@ function computeBadgeBounds(workArea, position, width = BADGE_WIDTH, height = BA
 // createPrivacyBadge 管理屏幕角落的隐私屏状态角标。
 // 特点：
 //   1. 不启用 setContentProtection，因此远端画面可见，物理屏幕在遮罩生效时被全屏遮罩盖住；
-//   2. setIgnoreMouseEvents(true) + focusable:false，鼠标完全穿透、不抢焦点、不挡任何操作；
-//   3. 仅在显示或状态切换时设一次普通置顶层（floating），不与隐私屏遮罩的 topKeeper 互抢。
+//   2. setIgnoreMouseEvents(true) + showInactive() + skipTaskbar:true，鼠标完全穿透、不抢焦点、不占任务栏；
+//   3. 不传 focusable:false（Windows Electron 下会导致 WS_EX_TOPMOST 丢失沉到 z=1121 底层），
+//      并在显示后通过 false -> true('screen-saver') 强制刷新 HWND_TOPMOST；
+//      物理遮罩的 topKeeper 会在 1 帧内压到角标之上（同权限层级，不会触发未遮盖告警）。
 function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
     let badgeWindow = null;
     let currentState = null;
     let lastSignature = '';
     let lastPos = '';
     let winShown = false;
+    let kickTimer = null;
 
     const isBadge = event => badgeWindow && !badgeWindow.isDestroyed() &&
         event.sender === badgeWindow.webContents;
@@ -153,11 +156,22 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
         return computeBadgeBounds(display && display.workArea, position);
     }
 
+    function clearKickTimer() {
+        if (kickTimer) {
+            clearTimeout(kickTimer);
+            kickTimer = null;
+        }
+    }
+
     function reposition() {
         if (!badgeWindow || badgeWindow.isDestroyed() || !currentState) return;
         const bounds = getBounds(currentState.position);
         try {
-            badgeWindow.setBounds(bounds);
+            if (typeof badgeWindow.setPosition === 'function') {
+                badgeWindow.setPosition(bounds.x, bounds.y);
+            } else {
+                badgeWindow.setBounds(bounds);
+            }
         } catch (e) { /* 窗口关闭竞态，忽略 */ }
     }
 
@@ -170,7 +184,11 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
     function applyWindowFlags(win) {
         try {
             win.setIgnoreMouseEvents(true);
-            win.setAlwaysOnTop(true, 'floating');
+            // 先 false 再 true('screen-saver') 强制触发 Win32 SetWindowPos(HWND_TOPMOST)，
+            // 确保扩展样式带上 WS_EX_TOPMOST (0x8)，绝不沉到普通应用后面。
+            win.setAlwaysOnTop(false);
+            win.setAlwaysOnTop(true, 'screen-saver');
+            if (typeof win.moveTop === 'function') win.moveTop();
         } catch (e) {
             console.error('隐私屏状态角标窗口配置失败:', e);
         }
@@ -185,13 +203,21 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
         } else if (typeof win.show === 'function') {
             win.show();
         }
-        // Windows 下无焦点透明窗口必须在 showInactive 之后再设一次置顶与鼠标穿透，
-        // 否则容易在托盘菜单关闭后落到普通窗口后面。
         applyWindowFlags(win);
+        clearKickTimer();
+        // 托盘菜单刚关闭时 Windows 可能会重排一次顶层顺序，150ms 后补一枪确保 WS_EX_TOPMOST 稳住。
+        kickTimer = setTimeout(() => {
+            kickTimer = null;
+            if (badgeWindow === win && !win.isDestroyed() && currentState) {
+                applyWindowFlags(win);
+            }
+        }, 150);
+        if (kickTimer.unref) kickTimer.unref();
         publish();
     }
 
     function close() {
+        clearKickTimer();
         currentState = null;
         lastSignature = '';
         lastPos = '';
@@ -243,7 +269,6 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
             minimizable: false,
             maximizable: false,
             fullscreenable: false,
-            focusable: false,
             alwaysOnTop: true,
             skipTaskbar: true,
             show: false,
@@ -266,6 +291,7 @@ function createPrivacyBadge({ BrowserWindow, ipcMain, screen }) {
         }
         win.on('closed', () => {
             if (badgeWindow === win) {
+                clearKickTimer();
                 badgeWindow = null;
                 currentState = null;
                 lastSignature = '';

@@ -95,7 +95,7 @@ test('computeBadgeBounds positions badge in all 6 slots respecting workArea and 
     });
 });
 
-test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish-load fallback, and self-heals visibility', () => {
+test('createPrivacyBadge enforces screen-saver topmost without focusable:false, reveals via did-finish-load fallback, and self-heals visibility', () => {
     const windows = [];
     const handlers = new Map();
     const screen = new EventEmitter();
@@ -108,10 +108,12 @@ test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish
             this.opts = opts;
             this.dead = false;
             this.visible = false;
+            this.positionHistory = [];
             this.boundsHistory = [];
             this.messages = [];
             this.ignoreMouseCalls = [];
             this.alwaysOnTopCalls = [];
+            this.moveTopCalls = 0;
             this.showCalls = 0;
             this.webContents = Object.assign(new EventEmitter(), {
                 send: (ch, data) => this.messages.push([ch, data])
@@ -123,6 +125,8 @@ test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish
         destroy() { this.dead = true; this.visible = false; this.emit('closed'); }
         setIgnoreMouseEvents(...args) { this.ignoreMouseCalls.push(args); }
         setAlwaysOnTop(...args) { this.alwaysOnTopCalls.push(args); }
+        moveTop() { this.moveTopCalls++; }
+        setPosition(x, y) { this.positionHistory.push({ x, y }); }
         setBounds(b) { this.boundsHistory.push(b); }
         showInactive() { this.visible = true; this.showCalls++; }
         loadFile(p, opts) { this.loaded = { p, opts }; }
@@ -139,7 +143,8 @@ test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish
     assert.equal(windows.length, 1);
     const win = windows[0];
     assert.equal(win.opts.transparent, true);
-    assert.equal(win.opts.focusable, false);
+    assert.equal(win.opts.focusable, undefined);
+    assert.equal(win.opts.alwaysOnTop, true);
     assert.equal(win.opts.skipTaskbar, true);
     assert.equal(win.loaded.opts.query.tone, 'ok');
     assert.equal(win.loaded.opts.query.title, '隐私屏正常生效');
@@ -149,18 +154,19 @@ test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish
     assert.equal(win.showCalls, 1);
     assert.equal(win.visible, true);
     assert.deepEqual(win.ignoreMouseCalls.at(-1), [true]);
-    assert.deepEqual(win.alwaysOnTopCalls.at(-1), [true, 'floating']);
+    assert.deepEqual(win.alwaysOnTopCalls.slice(-2), [[false], [true, 'screen-saver']]);
+    assert.ok(win.moveTopCalls >= 2);
     assert.equal(win.messages.length, 1);
 
     // Reject IPC from unrelated windows; accept from badge window
     assert.equal(handlers.get('privacyBadgeGetState')({ sender: {} }), null);
     assert.equal(handlers.get('privacyBadgeGetState')({ sender: win.webContents }).tone, 'ok');
 
-    // Duplicate poll with identical state while visible should not resend IPC or setBounds
-    const boundsBefore = win.boundsHistory.length;
+    // Duplicate poll with identical state while visible should not resend IPC or reposition
+    const posBefore = win.positionHistory.length;
     badge.sync(activeStatus, { remote_active: true });
     assert.equal(win.messages.length, 1);
-    assert.equal(win.boundsHistory.length, boundsBefore);
+    assert.equal(win.positionHistory.length, posBefore);
 
     // If OS hides the window, next sync self-heals by re-revealing it
     win.visible = false;
@@ -168,21 +174,21 @@ test('createPrivacyBadge is click-through, non-focusable, reveals via did-finish
     assert.equal(win.showCalls, 2);
     assert.equal(win.visible, true);
 
-    // Changing position repositions immediately and publishes updated position
-    const boundsBeforePos = win.boundsHistory.length;
+    // Changing position repositions immediately via setPosition and publishes updated position
+    const posBeforeMove = win.positionHistory.length;
     badge.sync({ ...activeStatus, status_badge_pos: 'top-left' }, { remote_active: true });
-    assert.equal(win.boundsHistory.length, boundsBeforePos + 1);
-    assert.equal(win.boundsHistory.at(-1).x, BADGE_MARGIN);
-    assert.equal(win.boundsHistory.at(-1).y, BADGE_MARGIN);
+    assert.equal(win.positionHistory.length, posBeforeMove + 1);
+    assert.equal(win.positionHistory.at(-1).x, BADGE_MARGIN);
+    assert.equal(win.positionHistory.at(-1).y, BADGE_MARGIN);
     assert.equal(win.messages.at(-1)[1].position, 'top-left');
 
     // Display metrics change triggers reposition
-    const boundsBeforeDisplay = win.boundsHistory.length;
+    const posBeforeDisplay = win.positionHistory.length;
     workArea = { x: 0, y: 0, width: 1280, height: 720 };
     screen.emit('display-metrics-changed');
-    assert.equal(win.boundsHistory.length, boundsBeforeDisplay + 1);
+    assert.equal(win.positionHistory.length, posBeforeDisplay + 1);
 
-    // Turning off badge closes window cleanly
+    // Turning off badge closes window cleanly (and clears kickTimer)
     badge.sync({ ...activeStatus, status_badge: false }, { remote_active: true });
     assert.equal(win.dead, true);
 
